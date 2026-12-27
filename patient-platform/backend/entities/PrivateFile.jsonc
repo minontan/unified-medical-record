@@ -1,0 +1,43 @@
+{
+  "name": "PrivateFile",
+  "type": "object",
+  "title": "Private File",
+  "description": "Service-role-only upload ledger binding a private storage file_uri to the user who uploaded it. Written only by the uploadPrivateFile backend function; read only by backend authorization helpers.",
+  "properties": {
+    "file_uri": {
+      "type": "string",
+      "description": "Private storage URI returned by the platform upload endpoint"
+    },
+    "owner_email": {
+      "type": "string",
+      "description": "Email of the authenticated user who uploaded the file"
+    },
+    "file_name": {
+      "type": "string",
+      "description": "Sanitised original file name"
+    },
+    "file_type": {
+      "type": "string",
+      "description": "MIME type of the uploaded file"
+    },
+    "file_size": {
+      "type": "number",
+      "description": "Size of the uploaded file in bytes"
+    },
+    "uploaded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO timestamp of the upload"
+    }
+  },
+  "required": [
+    "file_uri",
+    "owner_email"
+  ],
+  "rls": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  }
+}

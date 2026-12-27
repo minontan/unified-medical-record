@@ -28,14 +28,17 @@ Deno.serve(async (req) => {
       500
     );
 
+    const norm = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    const callerEmail = norm(caregiver.email);
+    const targetPatient = norm(patient_email);
     const conn = allConnections.find(c => {
-      const callerIsCaregiver = c.caregiver_email === caregiver.email || c.friend_email === caregiver.email;
-      const patientIsTarget = c.patient_email === patient_email || c.user_email === patient_email;
+      const callerIsCaregiver = norm(c.caregiver_email) === callerEmail || norm(c.friend_email) === callerEmail;
+      const patientIsTarget = norm(c.patient_email) === targetPatient || norm(c.user_email) === targetPatient;
       // Provenance check (H2 fix): the connection must have been initiated by the patient
       // (user_email === patient). In the legitimate flow the patient invites
       // (CaregiverAccess.jsx handleInvite sets user_email = patient), so this blocks forged
       // self-declared 'accepted' caregiver connections while preserving real ones.
-      const patientInitiated = c.user_email === patient_email;
+      const patientInitiated = norm(c.user_email) === targetPatient;
       return callerIsCaregiver && patientIsTarget && patientInitiated;
     });
 
@@ -71,8 +74,14 @@ Deno.serve(async (req) => {
 
     const { entity, sort, limit } = entityMap[data_type];
 
+    // SENT-W52 R3-6: query with the stored (matched) patient email, not the raw
+    // caller-supplied spelling, so a mixed-case request still finds the rows.
+    const matchedPatientEmail = typeof conn.user_email === 'string' && conn.user_email
+      ? conn.user_email
+      : patient_email;
+
     const data = await base44.asServiceRole.entities[entity].filter(
-      { created_by: patient_email },
+      { created_by: matchedPatientEmail },
       sort,
       limit
     );

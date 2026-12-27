@@ -78,20 +78,26 @@ export default function ContactForm({ prefillEmail = "", prefillName = "" }) {
     }
 
     setLoading(true);
-    const res = await base44.functions.invoke("sendContactMessage", {
-      ...form,
-      _hp: honeypot,          // backend also validates
-      _ts: Date.now(),
-    });
-    setLoading(false);
-
-    if (res.data?.success) {
-      setSent(true);
-    } else {
-      setError(res.data?.error || "Something went wrong. Please try again.");
-      // Regenerate CAPTCHA on any failure
+    try {
+      const res = await base44.functions.invoke("sendContactMessage", {
+        ...form,
+        _hp: honeypot,          // backend also validates
+        _ts: Date.now(),
+      });
+      if (res?.data?.success) {
+        setSent(true);
+      } else {
+        setError(res?.data?.error || "Something went wrong. Please try again.");
+        // Regenerate CAPTCHA on any failure
+        setCaptcha(generateCaptcha());
+        setCaptchaInput("");
+      }
+    } catch (err) {
+      setError(err?.response?.data?.error || err?.message || "Something went wrong. Please try again.");
       setCaptcha(generateCaptcha());
       setCaptchaInput("");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -112,7 +118,7 @@ export default function ContactForm({ prefillEmail = "", prefillName = "" }) {
         </div>
         <h3 className="text-lg font-bold text-slate-900">Message sent!</h3>
         <p className="text-slate-500 text-sm max-w-sm">
-          Thanks for reaching out. We'll get back to you within 1–2 business days. Check your inbox for a confirmation.
+          Thanks for reaching out. We'll get back to you within 1–2 business days.
         </p>
         <button onClick={resetForm} className="text-sm text-blue-600 hover:underline font-medium mt-2">
           Send another message

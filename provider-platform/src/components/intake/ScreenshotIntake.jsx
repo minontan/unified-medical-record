@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import MaskingEditor from "@/components/intake/MaskingEditor";
 import SectionPanel from "@/components/intake/SectionPanel";
 import { createPrescriptionFromIntake, hashFile, medicationFromExtract } from "@/lib/intake";
+import { makeTraceId } from "@/lib/audit";
 import { buildMaskedBlob } from "@/lib/masking";
 import { singaporeToday } from "@/lib/prescriptionDates";
 import { AlertTriangle, Loader2, ScanLine, ShieldAlert, Upload } from "lucide-react";
@@ -26,11 +27,12 @@ const EMPTY_HEADER = {
 const ACCEPT =
   "image/*,.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-export default function ScreenshotIntake({ role, onCreated, onQuarantined }) {
+export default function ScreenshotIntake({ onCreated, onQuarantined }) {
   const [fileUrl, setFileUrl] = useState("");
   const [selectedFile, setSelectedFile] = useState(null);
   const [fileName, setFileName] = useState("");
   const [fileType, setFileType] = useState("");
+  const [intakeId, setIntakeId] = useState(null);
   const [sourceHash, setSourceHash] = useState("");
   const [objectUrl, setObjectUrl] = useState("");
   const [masks, setMasks] = useState([]);
@@ -70,11 +72,45 @@ export default function ScreenshotIntake({ role, onCreated, onQuarantined }) {
         sourceFile = new File([blob], masks.length ? "redacted-screenshot.png" : "screenshot.png", { type: "image/png" });
       }
       setBusy("Uploading document…");
-      setSourceHash(await hashFile(sourceFile));
-      const uploaded = await base44.integrations.Core.UploadPrivateFile({ file: sourceFile });
+      const sourceHash = await hashFile(sourceFile);
+      setSourceHash(sourceHash);
+      // Upload through the server-side function so the platform-issued file_uri
+      // is registered in the IntakeFile upload ledger (card 09 / H1).
+      const uploadRes = await base44.functions.invoke("uploadIntakeFile", { file: sourceFile });
+      const uploaded = uploadRes?.data || {};
+      if (!uploaded.file_uri) {
+        throw new Error(uploaded.error || "The document could not be uploaded. Select the file again and retry.");
+      }
       setFileUrl(uploaded.file_uri);
+      // Record the uploaded file on a pending IntakeDocument first; OCR resolves
+      // the file from this record id and checks that this caller owns it, so a
+      // raw storage URI is never accepted from the browser.
+      setBusy("Saving uploaded document…");
+      const intakeFields = {
+        source_type: isImage ? "screenshot" : "document",
+        file_uri: uploaded.file_uri,
+        file_type: isImage ? "image/png" : fileType,
+        source_hash: sourceHash,
+        status: "pending",
+      };
+      let pendingIntakeId = intakeId;
+      if (pendingIntakeId) {
+        try {
+          await base44.entities.IntakeDocument.update(pendingIntakeId, intakeFields);
+        } catch {
+          pendingIntakeId = null;
+        }
+      }
+      if (!pendingIntakeId) {
+        const created = await base44.entities.IntakeDocument.create({
+          ...intakeFields,
+          trace_id: makeTraceId(),
+        });
+        pendingIntakeId = created.id;
+        setIntakeId(created.id);
+      }
       setBusy("Running OCR extraction…");
-      const res = await base44.functions.invoke("extractIntakeScreenshot", { file_uri: uploaded.file_uri });
+      const res = await base44.functions.invoke("extractIntakeScreenshot", { intake_id: pendingIntakeId });
       const data = res.data;
       const secs = data.patient_sections || [];
       if (!secs.length) {
@@ -141,8 +177,9 @@ export default function ScreenshotIntake({ role, onCreated, onQuarantined }) {
             multi_patient_detected: sections.length > 1,
           },
         },
-        role,
+        intakeId,
       });
+      setIntakeId(null);
       const next = sections.map((sec, i) =>
         i === index ? { ...sec, created: true, prescriptionId: prescription.id } : sec
       );
@@ -173,10 +210,11 @@ export default function ScreenshotIntake({ role, onCreated, onQuarantined }) {
           medications: [],
           extracted_data: extraction || {},
         },
-        role,
         quarantine: true,
         quarantineReason: quarantineReason || "Ambiguous patient boundary",
+        intakeId,
       });
+      setIntakeId(null);
       onQuarantined();
     } catch (err) {
       setError(err.message);

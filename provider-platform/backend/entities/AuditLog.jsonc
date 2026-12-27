@@ -33,9 +33,7 @@
     "action"
   ],
   "rls": {
-    "create": {
-      "created_by_id": "{{user.id}}"
-    },
+    "create": false,
     "read": null,
     "update": {
       "user_condition": {

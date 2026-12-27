@@ -5,13 +5,21 @@
   "description": "A comment on a community post",
   "properties": {
     "post_id": {
-      "type": "string"
+      "type": "string",
+      "description": "CommunityPost.id this comment belongs to.",
+      "rls": {
+        "update": false
+      }
     },
     "content": {
       "type": "string"
     },
     "author_name": {
-      "type": "string"
+      "type": "string",
+      "description": "Server-derived author label (privacy_posts / is_anonymous honoured). Clients cannot set or change it.",
+      "rls": {
+        "update": false
+      }
     },
     "privacy": {
       "type": "string",
@@ -19,7 +27,28 @@
         "public",
         "anonymous"
       ],
-      "default": "public"
+      "default": "public",
+      "description": "Clients cannot change it after creation.",
+      "rls": {
+        "update": false
+      }
+    },
+    "group_id": {
+      "type": "string",
+      "description": "Copied from the parent post: SupportGroup.id or empty string. Server-written only.",
+      "rls": {
+        "update": false
+      }
+    },
+    "group_member_emails": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Server-written snapshot of the group's member emails used by the read RLS (flat array + $in containment). Never client-writable.",
+      "rls": {
+        "update": false
+      }
     }
   },
   "required": [
@@ -28,8 +57,26 @@
     "author_name"
   ],
   "rls": {
-    "create": {},
-    "read": {},
+    "create": false,
+    "read": {
+      "$or": [
+        {
+          "data.group_id": ""
+        },
+        {
+          "data.group_member_emails": {
+            "$in": [
+              "{{user.email}}"
+            ]
+          }
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
     "update": {
       "$or": [
         {

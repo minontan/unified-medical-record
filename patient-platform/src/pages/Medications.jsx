@@ -149,28 +149,48 @@ export default function Medications() {
 
   const generateSummary = async () => {
     setGeneratingSummary(true);
-    const active = medications.filter((m) => m.is_active);
-    const ceased = medications.filter((m) => !m.is_active);
+    try {
+      const active = medications.filter((m) => m.is_active);
+      const ceased = medications.filter((m) => !m.is_active);
 
-    const prompt = `Generate a clean, professional medication summary report for a patient.
-
-CURRENT MEDICATIONS (${active.length}):
-${active.map((m) => `- ${m.medication_name}${m.brand_name ? ` (${m.brand_name})` : ""}${m.generic_name ? ` [Generic: ${m.generic_name}]` : ""}: ${m.dosage}${m.frequency ? `, ${m.frequency}` : ""}${m.start_date ? `, Started: ${moment(m.start_date).format("MMM YYYY")}` : ""}${m.prescribing_doctor ? `, Prescribed by: ${m.prescribing_doctor}` : ""}`).join("\n")}
-
-CEASED MEDICATIONS (${ceased.length}):
-${ceased.length ? ceased.map((m) => `- ${m.medication_name}${m.brand_name ? ` (${m.brand_name})` : ""}: ${m.dosage}${m.start_date ? `, Started: ${moment(m.start_date).format("MMM YYYY")}` : ""}${m.end_date ? `, Stopped: ${moment(m.end_date).format("MMM YYYY")}` : ""}`).join("\n") : "None"}
-
-Generate a structured HTML report (no <html>, <head>, <body> tags) with:
-1. A header "Medication Summary Report" with current date
-2. A clear section for Current Medications with a table
-3. A clear section for Ceased Medications
-4. Professional formatting suitable for sharing with doctors
-5. Use inline CSS for clean tables and spacing`;
-
-    const llmRes = await base44.functions.invoke("invokeLlm", { prompt, purpose: "medication_summary" });
-    const result = llmRes.data?.result;
-    setSummary(sanitizeHtml(result));
-    setGeneratingSummary(false);
+      // Structured input only: the server builds the prompt from a fixed
+      // template (SENT-W52-25); caller-supplied prompt text is not sent.
+      const llmRes = await base44.functions.invoke("invokeLlm", {
+        purpose: "medication_summary",
+        input: {
+          active: active.map((m) => ({
+            name: m.medication_name,
+            brand: m.brand_name || undefined,
+            generic: m.generic_name || undefined,
+            dosage: m.dosage || undefined,
+            frequency: m.frequency || undefined,
+            start_date: m.start_date || undefined,
+            prescribing_doctor: m.prescribing_doctor || undefined,
+          })),
+          ceased: ceased.map((m) => ({
+            name: m.medication_name,
+            brand: m.brand_name || undefined,
+            dosage: m.dosage || undefined,
+            start_date: m.start_date || undefined,
+            end_date: m.end_date || undefined,
+          })),
+        },
+      });
+      if (llmRes?.data?.error) {
+        toast.error(llmRes.data.error);
+        return;
+      }
+      const result = llmRes?.data?.result;
+      if (typeof result !== "string" || !result.trim()) {
+        toast.error("Could not generate your medication summary. Please try again.");
+        return;
+      }
+      setSummary(sanitizeHtml(result));
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not generate your medication summary.");
+    } finally {
+      setGeneratingSummary(false);
+    }
   };
 
   const handlePrint = () => {

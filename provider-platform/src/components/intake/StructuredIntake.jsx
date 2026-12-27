@@ -22,7 +22,7 @@ const EMPTY_MED = () => ({
   source_raw: {},
 });
 
-export default function StructuredIntake({ role, onCreated }) {
+export default function StructuredIntake({ onCreated }) {
   const [header, setHeader] = useState({
     pso_number: "",
     resident_name: "",
@@ -63,7 +63,6 @@ export default function StructuredIntake({ role, onCreated }) {
       const source_hash = await hashString(JSON.stringify({ header, meds: filled }));
       const { prescription } = await createPrescriptionFromIntake({
         data: { source_type: "online_form", file_url: "", source_hash, header, medications: filled, extracted_data: {} },
-        role,
       });
       onCreated(prescription);
     } catch (err) {

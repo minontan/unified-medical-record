@@ -10,6 +10,11 @@ import {
 } from "lucide-react";
 import CaregiverDashboard from "@/components/caregiver/CaregiverDashboard";
 
+// Email comparisons in the UI are case-insensitive (stored values keep their
+// original casing; SENT-W52 M3).
+const sameEmail = (a, b) =>
+  !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
 const PERMISSION_GROUPS = [
   {
     group: "Measurements & Vitals",
@@ -101,11 +106,11 @@ export default function CaregiverAccess() {
     const caregiver = all.filter(c => c.relationship === "caregiver");
 
     // I am the patient (user_email = me), I invited caregivers
-    setMyCaregiversGranted(caregiver.filter(c => c.user_email === u.email && c.status === "accepted"));
+    setMyCaregiversGranted(caregiver.filter(c => sameEmail(c.user_email, u.email) && c.status === "accepted"));
     // I am the caregiver (friend_email = me), accepted
-    setMyCaregiverOf(caregiver.filter(c => c.friend_email === u.email && c.status === "accepted"));
+    setMyCaregiverOf(caregiver.filter(c => sameEmail(c.friend_email, u.email) && c.status === "accepted"));
     // Pending invites where I am the caregiver (friend_email = me)
-    setPendingForMe(caregiver.filter(c => c.friend_email === u.email && c.status === "pending"));
+    setPendingForMe(caregiver.filter(c => sameEmail(c.friend_email, u.email) && c.status === "pending"));
     setLoading(false);
   };
 
@@ -126,10 +131,11 @@ export default function CaregiverAccess() {
 
     // Check for existing caregiver relationship
     const existing = await base44.entities.Connection.list("-created_date", 200);
+    const inviteLower = inviteEmail.trim().toLowerCase();
     const dupe = existing.find(c =>
       c.relationship === "caregiver" &&
-      ((c.user_email === user.email && c.friend_email === inviteEmail.trim().toLowerCase()) ||
-       (c.user_email === inviteEmail.trim().toLowerCase() && c.friend_email === user.email))
+      ((sameEmail(c.user_email, user.email) && sameEmail(c.friend_email, inviteLower)) ||
+       (sameEmail(c.user_email, inviteLower) && sameEmail(c.friend_email, user.email)))
     );
     if (dupe) {
       toast.error("A caregiver relationship already exists with this person.");
@@ -139,12 +145,14 @@ export default function CaregiverAccess() {
 
     await base44.entities.Connection.create({
       user_email: user.email,
-      friend_email: inviteEmail.trim().toLowerCase(),
-      friend_name: inviteEmail.trim().toLowerCase(),
+      // SENT-W52 M3: RLS compares stored emails verbatim against {{user.email}};
+      // keep the invitee's email as typed (trimmed), not lowercased.
+      friend_email: inviteEmail.trim(),
+      friend_name: inviteEmail.trim(),
       status: "pending",
       relationship: "caregiver",
       patient_email: user.email,
-      caregiver_email: inviteEmail.trim().toLowerCase(),
+      caregiver_email: inviteEmail.trim(),
       caregiver_permissions: invitePermissions,
     });
 
@@ -156,15 +164,23 @@ export default function CaregiverAccess() {
   };
 
   const handleAccept = async (conn) => {
-    await base44.entities.Connection.update(conn.id, { status: "accepted" });
-    toast.success("You are now a caregiver for this person.");
-    await loadData();
+    try {
+      await base44.functions.invoke("respondToConnection", { connection_id: conn.id, action: "accept" });
+      toast.success("You are now a caregiver for this person.");
+      await loadData();
+    } catch (e) {
+      toast.error(e?.response?.data?.error || e?.message || "Could not accept this invitation.");
+    }
   };
 
   const handleDecline = async (conn) => {
-    await base44.entities.Connection.update(conn.id, { status: "declined" });
-    toast.success("Request declined.");
-    await loadData();
+    try {
+      await base44.functions.invoke("respondToConnection", { connection_id: conn.id, action: "decline" });
+      toast.success("Request declined.");
+      await loadData();
+    } catch (e) {
+      toast.error(e?.response?.data?.error || e?.message || "Could not decline this invitation.");
+    }
   };
 
   const handleRevoke = async (conn) => {

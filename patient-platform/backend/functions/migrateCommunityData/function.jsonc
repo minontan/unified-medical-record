@@ -1,0 +1,4 @@
+{
+  "name": "migrateCommunityData",
+  "entry": "entry.ts"
+}

@@ -6,10 +6,10 @@ import MedicationTable from "@/components/prescriptions/MedicationTable";
 import { createPrescriptionFromVerifiedIntake, medicationFromExtract } from "@/lib/intake";
 import { logAudit, makeTraceId } from "@/lib/audit";
 import LocationField from "@/components/intake/LocationField";
-import { containsNationalId } from "@/lib/residentIdentity";
+import { containsNationalId, containsNationalIdInPayload, NATIONAL_ID_PERSIST_MESSAGE } from "@/lib/residentIdentity";
 import { singaporeToday } from "@/lib/prescriptionDates";
 
-export default function QuarantineResolve({ intake, role, onResolved }) {
+export default function QuarantineResolve({ intake, onResolved }) {
   const ex = intake.extracted_data || {};
   const [header, setHeader] = useState({
     pso_number: intake.pso_number || ex.pso_number || "",
@@ -45,6 +45,10 @@ export default function QuarantineResolve({ intake, role, onResolved }) {
       setError("Resident name is required to resolve.");
       return;
     }
+    if (containsNationalIdInPayload({ header, medications: meds })) {
+      setError(NATIONAL_ID_PERSIST_MESSAGE);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -55,13 +59,11 @@ export default function QuarantineResolve({ intake, role, onResolved }) {
         entityId: intake.id,
         action: "quarantine_resolved",
         details: "Patient identity verified — proceeding to draft creation",
-        role,
       });
       const prescription = await createPrescriptionFromVerifiedIntake(intake, {
         traceId,
         header,
         medications: meds,
-        role,
       });
       onResolved(prescription);
     } catch (err) {

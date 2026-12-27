@@ -5,13 +5,11 @@ import IntakeSource from "@/components/intake/IntakeSource";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import QuarantineResolve from "@/components/quarantine/QuarantineResolve";
-import { useRole } from "@/lib/useRole";
 import { ShieldAlert } from "lucide-react";
 import moment from "moment";
 
 export default function Quarantined() {
   const navigate = useNavigate();
-  const { role } = useRole();
   const [docs, setDocs] = useState(null);
   const [active, setActive] = useState(null);
 
@@ -64,7 +62,6 @@ export default function Quarantined() {
           {active && (
             <QuarantineResolve
               intake={active}
-              role={role}
               onResolved={(p) => {
                 setActive(null);
                 navigate(`/prescriptions/${p.id}`);

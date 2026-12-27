@@ -33,7 +33,8 @@ export default function ReviewPanel({ onApprove, onRequestChanges, prefillName =
       return;
     }
     setError("");
-    await onRequestChanges({ notes });
+    const res = await onRequestChanges({ notes });
+    if (res && res.error) setError(res.error);
   };
 
   return (

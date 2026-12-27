@@ -1,0 +1,31 @@
+{
+  "name": "RateLimitEvent",
+  "type": "object",
+  "title": "Rate Limit Event",
+  "description": "Server-written ledger of sensitive function calls used for per-user rate limiting. Never readable or writable by clients.",
+  "properties": {
+    "user_email": {
+      "type": "string",
+      "description": "Lowercased email of the caller (server-written only)"
+    },
+    "action": {
+      "type": "string",
+      "description": "Logical bucket, e.g. discovery_search or connection_request"
+    },
+    "occurred_at": {
+      "type": "string",
+      "description": "ISO timestamp of the call"
+    }
+  },
+  "required": [
+    "user_email",
+    "action",
+    "occurred_at"
+  ],
+  "rls": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  }
+}

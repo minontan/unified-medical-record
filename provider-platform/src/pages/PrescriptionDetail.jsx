@@ -88,29 +88,38 @@ export default function PrescriptionDetail() {
   };
 
   const persistItems = async () => {
-    await base44.entities.PrescriptionItem.bulkUpdate(
-      items.map((i) => ({
+    // Medication rows are written through a backend function: item update is
+    // service-role only and the server re-checks role, prescription status and
+    // that each row belongs to this prescription.
+    const { data } = await base44.functions.invoke("updatePrescriptionItems", {
+      prescription_id: id,
+      items: items.map((i) => ({
         id: i.id,
-        drug_code: i.drug_code,
-        drug_name: i.drug_name,
-        route: i.route,
-        dose: i.dose,
-        dosage_form: i.dosage_form,
-        frequency: i.frequency,
-        duration: i.duration,
-        quantity: i.quantity,
-        uom: i.uom,
-        flags: computeItemFlags(i),
-      }))
-    );
+        drug_code: i.drug_code || "",
+        drug_name: i.drug_name || "",
+        route: i.route || "",
+        dose: i.dose || "",
+        dosage_form: i.dosage_form || "",
+        frequency: i.frequency || "",
+        duration: i.duration || "",
+        quantity: i.quantity || "",
+        uom: i.uom || "",
+      })),
+    });
+    return data;
   };
 
   const saveDraft = async () => {
     setSaving(true);
+    setError("");
     try {
       await persistItems();
       await saveDraftAudit();
       toast({ title: "Medication rows saved" });
+      return true;
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || "Could not save medication rows.");
+      return false;
     } finally {
       setSaving(false);
     }
@@ -128,7 +137,6 @@ export default function PrescriptionDetail() {
           ? `Edited during pharmacist review — fresh review required: ${changeLog.join("; ")}`
           : changeLog.join("; "),
         version: prescription.version,
-        role,
       });
     }
     setChangeLog([]);
@@ -136,21 +144,17 @@ export default function PrescriptionDetail() {
 
   const submitForReview = async () => {
     setError("");
-    await saveDraft();
-    const newVersion = prescription.status === "changes_requested" ? prescription.version + 1 : prescription.version;
-    await base44.entities.Prescription.update(id, { status: "in_review", version: newVersion });
-    await logAudit({
-      traceId: prescription.trace_id,
-      entityType: "Prescription",
-      entityId: id,
-      action: "submitted_for_review",
-      details:
-        newVersion > prescription.version
-          ? `Resubmitted as version ${newVersion} after requested changes`
-          : "Submitted for pharmacist review",
-      version: newVersion,
-      role,
-    });
+    const saved = await saveDraft();
+    if (!saved) return;
+    try {
+      await base44.functions.invoke("updatePrescriptionStatus", {
+        prescription_id: id,
+        action: "submit_for_review",
+      });
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || "Could not submit for review.");
+      return;
+    }
     load();
   };
 
@@ -170,7 +174,6 @@ export default function PrescriptionDetail() {
         action: "review_edits_applied",
         details: `Pharmacist applied row edits before approving: ${changeLog.join("; ")}`,
         version: prescription.version,
-        role,
       });
       setChangeLog([]);
     }
@@ -194,33 +197,34 @@ export default function PrescriptionDetail() {
   };
 
   const requestChanges = async ({ notes }) => {
-    await base44.entities.Prescription.update(id, { status: "changes_requested", review_notes: notes });
-    await logAudit({
-      traceId: prescription.trace_id,
-      entityType: "Prescription",
-      entityId: id,
-      action: "changes_requested",
-      details: notes,
-      version: prescription.version,
-      role,
-    });
+    try {
+      await base44.functions.invoke("updatePrescriptionStatus", {
+        prescription_id: id,
+        action: "request_changes",
+        notes,
+      });
+    } catch (err) {
+      return {
+        error: err.response?.data?.error || err.message || "Could not request changes.",
+      };
+    }
     load();
+    return {};
   };
 
   const doPrint = async () => {
-    const printCount = (prescription.print_count || 0) + 1;
-    await base44.entities.Prescription.update(id, { status: "printed", print_count: printCount });
-    await logAudit({
-      traceId: prescription.trace_id,
-      entityType: "Prescription",
-      entityId: id,
-      action: "printed",
-      details: `Controlled print — copy ${printCount} of pharmacist-approved version ${prescription.version}`,
-      version: prescription.version,
-      role,
-    });
-    setPrescription({ ...prescription, status: "printed", print_count: printCount });
-    setShowPrint(true);
+    setError("");
+    try {
+      const { data } = await base44.functions.invoke("updatePrescriptionStatus", {
+        prescription_id: id,
+        action: "print",
+      });
+      const printCount = data?.print_count ?? (prescription.print_count || 0) + 1;
+      setPrescription({ ...prescription, status: "printed", print_count: printCount });
+      setShowPrint(true);
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || "Could not record the print.");
+    }
   };
 
   const voidPrescription = async () => {
@@ -229,16 +233,16 @@ export default function PrescriptionDetail() {
       return;
     }
     setError("");
-    await base44.entities.Prescription.update(id, { status: "void", void_reason: voidReason });
-    await logAudit({
-      traceId: prescription.trace_id,
-      entityType: "Prescription",
-      entityId: id,
-      action: "voided",
-      details: voidReason,
-      version: prescription.version,
-      role,
-    });
+    try {
+      await base44.functions.invoke("updatePrescriptionStatus", {
+        prescription_id: id,
+        action: "void",
+        void_reason: voidReason,
+      });
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || "Could not void the prescription.");
+      return;
+    }
     load();
   };
 

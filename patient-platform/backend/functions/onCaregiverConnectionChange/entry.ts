@@ -4,6 +4,24 @@ Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
 
+    // Caller authentication: this function is invoked by the entity-triggered
+    // workflow "Caregiver Connection Notifications" (which calls it as the
+    // workflow's creator, an app admin), but its URL is public. Require an
+    // authenticated admin caller so anonymous or regular-user requests cannot
+    // replay events and spam notification recipients.
+    let caller = null;
+    try {
+      caller = await base44.auth.me();
+    } catch {
+      caller = null; // signed-out / no app access
+    }
+    if (!caller) {
+      return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (caller.role !== 'admin') {
+      return Response.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
     const body = await req.json();
     const { event, data, old_data } = body;
 

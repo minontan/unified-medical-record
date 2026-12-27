@@ -2,6 +2,7 @@ import { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { format } from "date-fns";
 import { FileDown, Loader2, Trash2, ChevronDown, ChevronUp } from "lucide-react";
+import { toast } from "sonner";
 
 export default function MedicalDocCard({ doc, onDelete, readOnly = false }) {
   const [loadingUrl, setLoadingUrl] = useState(false);
@@ -10,9 +11,19 @@ export default function MedicalDocCard({ doc, onDelete, readOnly = false }) {
   const handleView = async (e) => {
     e.stopPropagation();
     setLoadingUrl(true);
-    const res = await base44.functions.invoke("getLabFileSignedUrl", { file_uri: doc.file_uri });
-    setLoadingUrl(false);
-    if (res.data?.signed_url) window.open(res.data.signed_url, "_blank", "noopener,noreferrer");
+    try {
+      const res = await base44.functions.invoke("getLabFileSignedUrl", { file_uri: doc.file_uri });
+      const signedUrl = res?.data?.signed_url;
+      if (!signedUrl) {
+        toast.error(res?.data?.error || "Could not open this document.");
+        return;
+      }
+      window.open(signedUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not open this document.");
+    } finally {
+      setLoadingUrl(false);
+    }
   };
 
   return (

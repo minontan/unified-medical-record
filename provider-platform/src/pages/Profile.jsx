@@ -41,8 +41,7 @@ export default function Profile() {
         traceId: "PROFILE",
         entityType: "UserProfile",
         action: "profile_updated",
-        details: `Profile details updated (role context: ${role})`,
-        role,
+        details: "Profile details updated",
       });
       setSaved(true);
     } catch (err) {

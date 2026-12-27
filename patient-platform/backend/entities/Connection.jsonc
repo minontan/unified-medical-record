@@ -6,11 +6,17 @@
   "properties": {
     "user_email": {
       "type": "string",
-      "description": "Email of the user who initiated the connection"
+      "description": "Email of the user who initiated the connection",
+      "rls": {
+        "update": false
+      }
     },
     "friend_email": {
       "type": "string",
-      "description": "Email of the friend/family/caregiver"
+      "description": "Email of the friend/family/caregiver",
+      "rls": {
+        "update": false
+      }
     },
     "friend_name": {
       "type": "string",
@@ -23,7 +29,10 @@
         "accepted",
         "declined"
       ],
-      "default": "pending"
+      "default": "pending",
+      "rls": {
+        "update": false
+      }
     },
     "relationship": {
       "type": "string",
@@ -33,7 +42,10 @@
         "other",
         "caregiver"
       ],
-      "default": "friend"
+      "default": "friend",
+      "rls": {
+        "update": false
+      }
     },
     "nickname": {
       "type": "string",
@@ -65,15 +77,24 @@
           "msk_write"
         ]
       },
-      "description": "Permissions granted to the caregiver (only used when relationship=caregiver)"
+      "description": "Permissions granted to the caregiver (only used when relationship=caregiver)",
+      "rls": {
+        "update": false
+      }
     },
     "patient_email": {
       "type": "string",
-      "description": "The patient whose health data is being managed (populated when relationship=caregiver)"
+      "description": "The patient whose health data is being managed (populated when relationship=caregiver)",
+      "rls": {
+        "update": false
+      }
     },
     "caregiver_email": {
       "type": "string",
-      "description": "The caregiver managing the patient's data (populated when relationship=caregiver)"
+      "description": "The caregiver managing the patient's data (populated when relationship=caregiver)",
+      "rls": {
+        "update": false
+      }
     }
   },
   "required": [
@@ -84,12 +105,28 @@
   ],
   "rls": {
     "create": {
-      "data.user_email": "{{user.email}}"
+      "$and": [
+        {
+          "data.user_email": "{{user.email}}"
+        },
+        {
+          "data.status": "pending"
+        }
+      ]
     },
     "read": {
       "$or": [
         {
-          "data.user_email": "{{user.email}}"
+          "$and": [
+            {
+              "data.user_email": "{{user.email}}"
+            },
+            {
+              "data.status": {
+                "$ne": "pending"
+              }
+            }
+          ]
         },
         {
           "data.friend_email": "{{user.email}}"
@@ -97,14 +134,7 @@
       ]
     },
     "update": {
-      "$or": [
-        {
-          "data.user_email": "{{user.email}}"
-        },
-        {
-          "data.friend_email": "{{user.email}}"
-        }
-      ]
+      "data.user_email": "{{user.email}}"
     },
     "delete": {
       "$or": [

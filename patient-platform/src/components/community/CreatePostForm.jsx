@@ -25,7 +25,7 @@ const conditions = [
   { value: "hyperlipidaemia", label: "Hyperlipidaemia" },
 ];
 
-export default function CreatePostForm({ onSubmit, onClose, userName, groupId }) {
+export default function CreatePostForm({ onSubmit, onClose }) {
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [category, setCategory] = useState("");
@@ -42,18 +42,14 @@ export default function CreatePostForm({ onSubmit, onClose, userName, groupId })
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
-    const displayName = privacy === "anonymous" ? "Anonymous" : (userName || "Anonymous");
+    // SENT-W52-11: author_name and the trust fields are derived/written server-side
+    // by createCommunityPost; the client only sends user-entered content + privacy.
     await onSubmit({
       title,
       content,
       category,
       conditions: selectedConditions,
-      author_name: displayName,
       privacy,
-      likes_count: 0,
-      liked_by: "",
-      comments_count: 0,
-      group_id: groupId || "",
     });
     setLoading(false);
   };

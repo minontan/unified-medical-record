@@ -4,17 +4,26 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
 Deno.serve(async (req) => {
   try {
   const base44 = createClientFromRequest(req);
-  const user = await base44.auth.me();
 
-  // H3 fix: scheduled (cron) runs present with a null user; any authenticated caller must
-  // be an admin. This prevents regular users from triggering an on-demand full-table
-  // health-data scan.
-  if (user && user.role !== 'admin') {
+  // Caller authentication: workflows invoke this function as the workflow's
+  // creator (an app admin), while the function URL itself is public. Reject
+  // anonymous callers — the previous guard skipped the check when the caller
+  // was null, which allowed an unauthenticated full-table health-data scan.
+  let caller = null;
+  try {
+    caller = await base44.auth.me();
+  } catch {
+    caller = null; // signed-out / no app access
+  }
+  if (!caller) {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  if (caller.role !== 'admin') {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
 
   // H3 fix: minimum-interval guard (hot-reload safe via globalThis) — caps how often the
-  // expensive full-table scan can run, including repeated null-user (cron/unauthenticated) hits.
+  // expensive full-table scan can run.
   const MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
   const lastRun = globalThis.__umrDailyNotifyLastRun || 0;
   const nowMs = Date.now();

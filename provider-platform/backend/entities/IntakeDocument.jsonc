@@ -25,6 +25,7 @@
     "status": {
       "type": "string",
       "enum": [
+        "pending",
         "verified",
         "quarantined"
       ],

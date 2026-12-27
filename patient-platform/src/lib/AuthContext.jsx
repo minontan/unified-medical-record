@@ -1,6 +1,6 @@
 import React, { createContext, useState, useContext, useEffect } from 'react';
 import { base44 } from '@/api/base44Client';
-import { appParams } from '@/lib/app-params';
+import { appParams, clearAccessToken } from '@/lib/app-params';
 import { createAxiosClient } from '@base44/sdk/dist/utils/axios-client';
 
 const AuthContext = createContext();
@@ -51,7 +51,10 @@ export const AuthProvider = ({ children }) => {
         // Handle app-level errors
         if (appError.status === 403 && appError.data?.extra_data?.reason) {
           const reason = appError.data.extra_data.reason;
-          if (reason === 'auth_required') {
+          if (reason === 'auth_required' || /expired/i.test(String(reason))) {
+            // The tab-scoped token is stale/expired: drop it so the next load
+            // (or the login redirect) cannot loop with the same dead token.
+            clearAccessToken();
             setAuthError({
               type: 'auth_required',
               message: 'Authentication required'
@@ -68,6 +71,9 @@ export const AuthProvider = ({ children }) => {
             });
           }
         } else {
+          // A 401 means the token presented with the public-settings call is
+          // stale; drop it so this tab cannot loop on it.
+          if (appError.status === 401) clearAccessToken();
           setAuthError({
             type: 'unknown',
             message: appError.message || 'Failed to load app'
@@ -102,9 +108,18 @@ export const AuthProvider = ({ children }) => {
       
       // If user auth fails, it might be an expired token
       if (error.status === 401 || error.status === 403) {
+        // Drop the stale tab-scoped token so the tab cannot loop on it.
+        clearAccessToken();
         setAuthError({
           type: 'auth_required',
           message: 'Authentication required'
+        });
+      } else {
+        // Non-auth failure (network/5xx): surface the terminal error card with a
+        // Retry action rather than rendering routes with a null user (SENT-W52 L8/N6).
+        setAuthError({
+          type: 'unknown',
+          message: 'Could not verify your session. Please retry.'
         });
       }
     }
@@ -113,13 +128,21 @@ export const AuthProvider = ({ children }) => {
   const logout = (shouldRedirect = true) => {
     setUser(null);
     setIsAuthenticated(false);
-    
-    if (shouldRedirect) {
-      // Use the SDK's logout method which handles token cleanup and redirect
-      base44.auth.logout(window.location.href);
-    } else {
-      // Just remove the token without redirect
-      base44.auth.logout();
+
+    // The SDK clears its own persisted token, not our sessionStorage
+    // base44_access_token key. Call the SDK first (so it can still read the
+    // token for server-side session revocation), then clear the tab-scoped
+    // copies of the token — in finally so a throwing SDK call cannot leave it.
+    try {
+      if (shouldRedirect) {
+        // Use the SDK's logout method which handles token cleanup and redirect
+        base44.auth.logout(window.location.href);
+      } else {
+        // Just remove the token without redirect
+        base44.auth.logout();
+      }
+    } finally {
+      clearAccessToken();
     }
   };
 

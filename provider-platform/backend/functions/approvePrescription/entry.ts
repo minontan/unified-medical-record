@@ -30,12 +30,28 @@ export default async function(req) {
       return Response.json({ error: 'Only prescriptions in pharmacist review can be approved' }, { status: 400 });
     }
 
-    await base44.entities.Prescription.update(prescriptionId, {
+    await base44.asServiceRole.entities.Prescription.update(prescriptionId, {
       status: 'approved',
       pharmacist_name: pharmacistName,
       attestation,
     });
-    await base44.entities.AuditLog.create({
+    // Optimistic guard (L1): re-read and confirm our approval is the resulting
+    // status (a concurrent request_changes could have won the race). Retry a
+    // transient read failure so a successful approval is not reported as a
+    // conflict (SENT-W52 NEW-6).
+    let verified = null;
+    for (let attempt = 0; attempt < 2 && !verified; attempt += 1) {
+      verified = await base44.asServiceRole.entities.Prescription.get(prescriptionId).catch(() => null);
+    }
+    if (!verified) {
+      console.warn('approvePrescription: verification read unavailable for', prescriptionId);
+    } else if (verified.status !== 'approved') {
+      return Response.json(
+        { error: 'This prescription was changed by someone else. Reload it and try again.' },
+        { status: 409 }
+      );
+    }
+    await base44.asServiceRole.entities.AuditLog.create({
       trace_id: prescription.trace_id,
       entity_type: 'Prescription',
       entity_id: prescriptionId,

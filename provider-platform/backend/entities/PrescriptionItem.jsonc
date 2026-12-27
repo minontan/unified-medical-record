@@ -34,10 +34,18 @@
     },
     "approved": {
       "type": "boolean",
-      "default": false
+      "default": false,
+      "rls": {
+        "write": false,
+        "update": false
+      }
     },
     "approval_date": {
-      "type": "string"
+      "type": "string",
+      "rls": {
+        "write": false,
+        "update": false
+      }
     },
     "source_raw": {
       "type": "object"
@@ -57,29 +65,7 @@
       "created_by_id": "{{user.id}}"
     },
     "read": null,
-    "update": {
-      "$or": [
-        {
-          "created_by_id": "{{user.id}}"
-        },
-        {
-          "user_condition": {
-            "role": "admin"
-          }
-        }
-      ]
-    },
-    "delete": {
-      "$or": [
-        {
-          "created_by_id": "{{user.id}}"
-        },
-        {
-          "user_condition": {
-            "role": "admin"
-          }
-        }
-      ]
-    }
+    "update": false,
+    "delete": false
   }
 }

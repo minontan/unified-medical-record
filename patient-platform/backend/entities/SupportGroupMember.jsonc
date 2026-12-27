@@ -1,0 +1,37 @@
+{
+  "name": "SupportGroupMember",
+  "type": "object",
+  "title": "Support Group Member",
+  "description": "Membership edge between a user and a support group. Written only by server functions so that member emails are never exposed through the publicly readable SupportGroup directory record.",
+  "properties": {
+    "group_id": {
+      "type": "string",
+      "description": "SupportGroup.id this membership belongs to"
+    },
+    "user_email": {
+      "type": "string",
+      "description": "Email of the member, stored verbatim as returned by auth.me() (server-written only)"
+    }
+  },
+  "required": [
+    "group_id",
+    "user_email"
+  ],
+  "rls": {
+    "create": false,
+    "read": {
+      "$or": [
+        {
+          "data.user_email": "{{user.email}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "update": false,
+    "delete": false
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "CommunityIdentity",
+  "type": "object",
+  "title": "Community Identity",
+  "description": "Server-issued opaque per-user identifier used in public community like/reaction lists. Random, never derived from the user's email. Written only by the getCommunityIdentity backend function.",
+  "properties": {
+    "user_email": {
+      "type": "string",
+      "description": "Email of the identity owner, stored verbatim as returned by auth.me() (server-written only)"
+    },
+    "community_id": {
+      "type": "string",
+      "description": "Random opaque identifier shown in liked_by / reactions user lists"
+    }
+  },
+  "required": [
+    "user_email",
+    "community_id"
+  ],
+  "rls": {
+    "create": false,
+    "read": {
+      "$or": [
+        {
+          "data.user_email": "{{user.email}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "update": false,
+    "delete": false
+  }
+}

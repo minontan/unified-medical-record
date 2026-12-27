@@ -1,4 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.25';
+import { resolveFileAccess } from '../../shared/fileOwnership.ts';
 
 // Per-user daily LLM quota for document extraction (server-side enforcement).
 const DAILY_CAP = 20;
@@ -31,6 +32,14 @@ Deno.serve(async (req) => {
     }
     if (prompt != null && (typeof prompt !== 'string' || prompt.length > MAX_PROMPT_CHARS)) {
       return Response.json({ error: `Prompt exceeds ${MAX_PROMPT_CHARS} characters` }, { status: 400 });
+    }
+
+    // Ownership check: require server-side upload provenance and ownership by the
+    // caller (or an authorized caregiver read permission) BEFORE minting a signed URL
+    // or spending the user's daily LLM quota.
+    const access = await resolveFileAccess(base44, file_uri, user.email);
+    if (!access.authorized) {
+      return Response.json({ error: 'Access denied: you do not own this file and no authorized caregiver access was found' }, { status: 403 });
     }
 
     // Quota check (LlmUsage — clients cannot write this entity; only service-role functions can).

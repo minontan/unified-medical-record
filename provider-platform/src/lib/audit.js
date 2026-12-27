@@ -1,32 +1,25 @@
 import { base44 } from "@/api/base44Client";
 
+// Audit entries are written by the `logAudit` backend function, never by the
+// browser directly: the server derives the actor name and role from the
+// authenticated session and validates the action and record. AuditLog create
+// is service-role only.
 export function makeTraceId() {
   const ts = Date.now().toString(36).toUpperCase();
   const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
   return `TRC-${ts}-${rand}`;
 }
 
-export async function getActorName() {
-  try {
-    const me = await base44.auth.me();
-    return me?.full_name || me?.email || "User";
-  } catch {
-    return "System";
-  }
-}
-
-export async function logAudit({ traceId, entityType, entityId, action, details, version = 1, role = "system" }) {
-  const actor_name = await getActorName();
-  return base44.entities.AuditLog.create({
+export async function logAudit({ traceId, entityType, entityId, action, details, version = 1 }) {
+  const { data } = await base44.functions.invoke("logAudit", {
     trace_id: traceId,
     entity_type: entityType,
-    entity_id: entityId,
+    entity_id: entityId || "",
     action,
-    actor_name,
-    actor_role: role,
     details: details || "",
     version,
   });
+  return data;
 }
 
 const REQUIRED_ITEM_FIELDS = [

@@ -104,7 +104,7 @@ const useNavGroups = () => {
 
 export default function Layout({ children, currentPageName }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const { user, isLoadingAuth, isLoadingPublicSettings, isAuthenticated } = useAuth();
+  const { user, isLoadingAuth, isLoadingPublicSettings, isAuthenticated, logout } = useAuth();
   const { t } = useTranslation();
   const navGroups = useNavGroups();
 
@@ -223,7 +223,7 @@ export default function Layout({ children, currentPageName }) {
               <NotificationBell userEmail={user?.email} />
               <LanguageSwitcher />
               <button
-                onClick={() => base44.auth.logout()}
+                onClick={() => logout()}
                 title="Log out"
                 className="p-2 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors"
               >

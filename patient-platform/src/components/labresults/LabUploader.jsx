@@ -17,6 +17,63 @@ const DATE_FORMATS = [
   { label: "YYYY/MM/DD (e.g. 2025/12/23)", value: "ymd" },
 ];
 
+// Limits enforced by patient-platform/backend/shared/llmPrompts.ts
+// (MAX_TERMS / MAX_TERM_CHARS / MAX_TERMS_TOTAL_CHARS) for translate_lab_terms.
+const LLM_MAX_TERMS = 50;
+const LLM_MAX_TERM_CHARS = 80;
+const LLM_MAX_TOTAL_CHARS = 4000;
+
+// Split unknown terms into chunks that fit the invokeLlm template limits.
+// Terms longer than the per-term cap are skipped (the server would reject the
+// whole call); the remaining terms still translate.
+function chunkTermsForLlm(terms) {
+  const usable = (terms || [])
+    .map((t) => (typeof t === "string" ? t.trim() : ""))
+    .filter((t) => t && t.length <= LLM_MAX_TERM_CHARS);
+  const chunks = [];
+  let current = [];
+  let currentChars = 0;
+  for (const term of usable) {
+    if (current.length >= LLM_MAX_TERMS || currentChars + term.length > LLM_MAX_TOTAL_CHARS) {
+      if (current.length > 0) chunks.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(term);
+    currentChars += term.length;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+// Call invokeLlm for each chunk and merge the translated entries. Each call is
+// wrapped in try/catch: a failed/rate-limited chunk degrades to glossary-only
+// translation instead of failing the whole lab upload.
+async function translateTermsWithLlm(terms, language) {
+  const merged = {};
+  for (const chunk of chunkTermsForLlm(terms)) {
+    try {
+      const llmRes = await base44.functions.invoke("invokeLlm", {
+        purpose: "translate_lab_terms",
+        input: {
+          terms: chunk,
+          language,
+        },
+      });
+      const llmResult = llmRes?.data?.result;
+      if (llmResult && typeof llmResult === "object") {
+        for (const [term, data] of Object.entries(llmResult)) {
+          if (data?.english) merged[term] = data;
+        }
+      }
+    } catch (e) {
+      // Non-fatal: this chunk keeps its original terms.
+      console.warn("AI term translation failed for a chunk; using glossary only.", e);
+    }
+  }
+  return merged;
+}
+
 function parseDateWithFormat(rawDate, format) {
   if (!rawDate) return rawDate;
   if (/^\d{4}-\d{2}-\d{2}T/.test(rawDate)) return rawDate;
@@ -110,8 +167,11 @@ export default function LabUploader({ onExtracted }) {
       const { file: preparedFile } = await prepareFile(file);
 
       setLoadingStage("Uploading file securely…");
-      // Upload to private storage for long-term secure archival
-      const { file_uri } = await base44.integrations.Core.UploadPrivateFile({ file: preparedFile });
+      // SENT-W52-05/15: upload through the server function so the PrivateFile
+      // provenance ledger records the owner of the platform-issued file_uri.
+      const uploadRes = await base44.functions.invoke("uploadPrivateFile", { file: preparedFile });
+      const file_uri = uploadRes.data?.file_uri;
+      if (!file_uri) throw new Error("Upload failed. Please try again.");
 
       // Step 2: Extract via server-gated function (auth + quota enforced server-side)
       setLoadingStage("Extracting lab data…");
@@ -150,31 +210,25 @@ export default function LabUploader({ onExtracted }) {
 
           if (uniqueUnknown.length > 0) {
             setLoadingStage(`Translating ${uniqueUnknown.length} new term(s) via AI…`);
-            const llmRes = await base44.functions.invoke("invokeLlm", {
-              prompt: `You are a medical terminology translator. Translate these Chinese lab test terms to their standard English clinical equivalents.
-Return a JSON object where each key is the Chinese term and the value is an object with "english" (English name) and "category" (lab panel category like Haematology, Liver Function, etc).
-Chinese terms to translate: ${JSON.stringify(uniqueUnknown)}
-Return ONLY the JSON object, no explanation.`,
-              response_json_schema: {
-                type: "object",
-                additionalProperties: { type: "object", properties: { english: { type: "string" }, category: { type: "string" } } }
-              },
-              purpose: "translate_lab_terms",
-            });
-            const llmResult = llmRes.data?.result;
-            if (llmResult && typeof llmResult === "object") {
-              const newEntries = Object.entries(llmResult)
+            // Structured input only: the server builds the prompt from a fixed
+            // template (SENT-W52-25); caller-supplied prompt text is not sent.
+            // Terms are chunked to the invokeLlm template limits and a failed
+            // call degrades to glossary-only translation instead of failing the upload.
+            const llmResult = await translateTermsWithLlm(uniqueUnknown, "zh");
+            const translatedEntries = Object.entries(llmResult);
+            if (translatedEntries.length > 0) {
+              const newEntries = translatedEntries
                 .filter(([, d]) => d?.english)
                 .map(([chinese, d]) => ({ chinese_term: chinese, english_term: d.english, category: d.category || "", source: "llm_learned", variant: "both" }));
               if (newEntries.length > 0) {
                 try { await base44.entities.ChineseLabGlossary.bulkCreate(newEntries); } catch (_) {}
               }
               const enhancedMap = { ...glossaryMap };
-              for (const [chinese, data] of Object.entries(llmResult)) {
+              for (const [chinese, data] of translatedEntries) {
                 if (data?.english) enhancedMap[chinese.trim()] = { english: data.english, category: data.category };
               }
               const { translatedResults: finalResults } = applyGlossaryTranslation(output.results || [], enhancedMap);
-              llmHits = uniqueUnknown.length;
+              llmHits = translatedEntries.length;
               output = { ...output, results: finalResults };
             } else {
               output = { ...output, results: translatedResults };
@@ -200,21 +254,15 @@ Return ONLY the JSON object, no explanation.`,
 
           if (uniqueUnknown.length > 0) {
             setLoadingStage(`Translating ${uniqueUnknown.length} new term(s) via AI…`);
-            const llmRes = await base44.functions.invoke("invokeLlm", {
-              prompt: `You are a medical terminology translator. Translate these ${langLabel} lab test terms into their standard English clinical equivalents.
-Return a JSON object where each key is the original term and the value is an object with "english" (English name) and "category" (lab panel category such as Haematology, Liver Function, Renal Function, Lipid Profile, Biochemistry, Thyroid, Immunology, Urinalysis, etc).
-Terms to translate: ${JSON.stringify(uniqueUnknown)}
-Return ONLY the JSON object, no explanation.`,
-              response_json_schema: {
-                type: "object",
-                additionalProperties: { type: "object", properties: { english: { type: "string" }, category: { type: "string" } } }
-              },
-              purpose: "translate_lab_terms",
-            });
-            const llmResult = llmRes.data?.result;
+            // Structured input only: the server builds the prompt from a fixed
+            // template (SENT-W52-25); caller-supplied prompt text is not sent.
+            // Terms are chunked to the invokeLlm template limits and a failed
+            // call degrades to glossary-only translation instead of failing the upload.
+            const llmResult = await translateTermsWithLlm(uniqueUnknown, detectedLang);
+            const translatedEntries = Object.entries(llmResult);
 
-            if (llmResult && typeof llmResult === "object") {
-              const newEntries = Object.entries(llmResult)
+            if (translatedEntries.length > 0) {
+              const newEntries = translatedEntries
                 .filter(([, d]) => d?.english)
                 .map(([term, d]) => ({ source_term: term, english_term: d.english, language_code: detectedLang, category: d.category || "", source: "llm_learned" }));
               if (newEntries.length > 0) {
@@ -224,7 +272,7 @@ Return ONLY the JSON object, no explanation.`,
               const enhancedDbEntries = [...dbEntries, ...newEntries.map(e => ({ ...e, source_term: e.source_term, english_term: e.english_term }))];
               const enhancedMap = buildMultilingualGlossaryMap(enhancedDbEntries);
               const { translatedResults: finalResults } = applyMultilingualGlossary(output.results || [], enhancedMap, detectedLang);
-              llmHits = uniqueUnknown.length;
+              llmHits = translatedEntries.length;
               output = { ...output, results: finalResults };
             } else {
               output = { ...output, results: translatedResults };

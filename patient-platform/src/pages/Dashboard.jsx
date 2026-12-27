@@ -38,7 +38,7 @@ export default function Dashboard() {
   const loadData = async () => {
     const u = await base44.auth.me();
     setUser(u);
-    const [m, a, g, meds, wl, lr, mdocs, msk] = await Promise.all([
+    const [m, a, g, meds, wl, lr, mdocs, msk, memberships] = await Promise.all([
       base44.entities.HealthMeasurement.filter({ created_by: u.email }, "-measured_at", 50),
       base44.entities.Appointment.filter({ created_by: u.email }, "-appointment_date", 10),
       base44.entities.SupportGroup.list("-created_date", 50),
@@ -47,10 +47,21 @@ export default function Dashboard() {
       base44.entities.LabResult.filter({ created_by: u.email }, "-collected_at", 20),
       base44.entities.MedicalDocument.filter({ created_by: u.email }, "-report_date", 10),
       base44.entities.MusculoskeletalAssessment.filter({ created_by: u.email }, "-assessed_at", 5),
+      base44.entities.SupportGroupMember.list("-created_date", 500),
     ]);
     setMeasurements(m);
     setAppointments(a);
-    const myGroups = g.filter((gr) => gr.member_emails?.includes(u.email) || gr.created_by === u.email);
+    // SENT-W52-23: membership lives in SupportGroupMember (read RLS returns only the
+    // caller's own rows), not in the publicly readable SupportGroup.member_emails.
+    const myGroupIds = new Set(
+      (memberships || [])
+        .filter((row) => row.user_email?.toLowerCase() === u.email?.toLowerCase())
+        .map((row) => row.group_id)
+    );
+    // Email comparisons are case-insensitive (SENT-W52 M3).
+    const sameEmail = (a, b) =>
+      !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+    const myGroups = g.filter((gr) => myGroupIds.has(gr.id) || sameEmail(gr.created_by, u.email));
     setGroups(myGroups);
     setMedications(meds);
     setWomensLogs(wl);

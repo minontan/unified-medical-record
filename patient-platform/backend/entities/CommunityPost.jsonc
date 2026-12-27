@@ -36,7 +36,11 @@
       }
     },
     "author_name": {
-      "type": "string"
+      "type": "string",
+      "description": "Server-derived author label (privacy_posts / is_anonymous honoured). Clients cannot set or change it.",
+      "rls": {
+        "update": false
+      }
     },
     "privacy": {
       "type": "string",
@@ -45,7 +49,10 @@
         "anonymous"
       ],
       "default": "public",
-      "description": "public = show real name, anonymous = show as Anonymous"
+      "description": "public = show real name, anonymous = show as Anonymous. Clients cannot change it after creation.",
+      "rls": {
+        "update": false
+      }
     },
     "likes_count": {
       "type": "integer",
@@ -53,18 +60,32 @@
     },
     "liked_by": {
       "type": "string",
-      "description": "Comma separated emails of users who liked"
+      "description": "Comma separated opaque community ids of users who liked"
     },
     "reactions": {
       "type": "string",
-      "description": "JSON string: { emoji: { count: number, users: string[] } }"
+      "description": "JSON string: { emoji: { count: number, users: string[] } } where users are opaque community ids"
     },
     "comments_count": {
       "type": "integer",
       "default": 0
     },
     "group_id": {
-      "type": "string"
+      "type": "string",
+      "description": "SupportGroup.id for group-scoped posts; empty string for the public community feed.",
+      "rls": {
+        "update": false
+      }
+    },
+    "group_member_emails": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Server-written snapshot of the group's member emails used by the read RLS (flat array + $in containment). Never client-writable.",
+      "rls": {
+        "update": false
+      }
     }
   },
   "required": [
@@ -74,8 +95,26 @@
     "author_name"
   ],
   "rls": {
-    "create": {},
-    "read": {},
+    "create": false,
+    "read": {
+      "$or": [
+        {
+          "data.group_id": ""
+        },
+        {
+          "data.group_member_emails": {
+            "$in": [
+              "{{user.email}}"
+            ]
+          }
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
     "update": {
       "$or": [
         {

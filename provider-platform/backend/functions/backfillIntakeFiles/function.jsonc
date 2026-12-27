@@ -1,0 +1,4 @@
+{
+  "name": "backfillIntakeFiles",
+  "entry": "entry.ts"
+}

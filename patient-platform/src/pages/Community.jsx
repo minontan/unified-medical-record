@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { toast } from "sonner";
 
 const categoryFilters = [
   { value: "all", label: "All Posts" },
@@ -37,22 +38,31 @@ export default function Community() {
   const loadData = async () => {
     const u = await base44.auth.me();
     setUser(u);
-    const data = await base44.entities.CommunityPost.filter({ group_id: "" }, "-created_date", 100);
-    const allPosts = await base44.entities.CommunityPost.list("-created_date", 100);
-    const communityPosts = allPosts.filter((p) => !p.group_id);
+    // SENT-W52-07: only the public feed (group_id === "") is read here; group
+    // posts are member-scoped by the CommunityPost read RLS.
+    const communityPosts = await base44.entities.CommunityPost.filter({ group_id: "" }, "-created_date", 100);
     setPosts(communityPosts);
     setLoading(false);
   };
 
   const handleCreatePost = async (data) => {
-    // M5 fix: create via server function so trust fields cannot be forged in the payload.
-    await base44.functions.invoke("createCommunityPost", data);
-    await loadData();
-    setShowForm(false);
+    // M5 fix / SENT-W52-11: create via server function so authorship and the trust
+    // fields (liked_by / reactions / counts) are set server-side.
+    try {
+      const res = await base44.functions.invoke("createCommunityPost", data);
+      if (res?.data?.error) {
+        toast.error(res.data.error);
+        return;
+      }
+      await loadData();
+      setShowForm(false);
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not publish your post.");
+    }
   };
 
   const handleLike = async (post) => {
-    // M1 fix: store a hash of the user's email, never the raw email.
+    // SENT-W52-20: hashId resolves an opaque server-issued id, never a hash of the email.
     const myHash = await hashId(user.email);
     if (!myHash) return;
     const ids = post.liked_by ? post.liked_by.split(",").filter(Boolean) : [];
@@ -155,7 +165,6 @@ export default function Community() {
         <CreatePostForm
           onSubmit={handleCreatePost}
           onClose={() => setShowForm(false)}
-          userName={user?.full_name || "User"}
         />
       )}
 
@@ -211,7 +220,6 @@ export default function Community() {
               post={post}
               onLike={handleLike}
               currentUserEmail={user?.email}
-              currentUserName={user?.full_name || "User"}
             />
           ))}
         </div>

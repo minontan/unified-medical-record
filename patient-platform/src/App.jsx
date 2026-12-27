@@ -40,15 +40,60 @@ const AuthenticatedApp = () => {
     );
   }
 
-  // Handle authentication errors
+  // Handle authentication errors: ANY set authError is terminal - never fall
+  // through to the route tree for an unrecognized error type (SENT-W52-18).
+  // A generic failure ('unknown': network/5xx while loading public settings)
+  // is not a sign-in problem: offer a Retry (reload) so the card is not dead.
   if (authError) {
     if (authError.type === 'user_not_registered') {
       return <UserNotRegisteredError />;
-    } else if (authError.type === 'auth_required') {
+    }
+    if (authError.type === 'auth_required') {
       // Redirect to login automatically
       navigateToLogin();
       return null;
     }
+    const isTransientFailure = authError.type === 'unknown';
+    return (
+      <div className="fixed inset-0 flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center space-y-4">
+          <h1 className="text-xl font-semibold text-slate-900">
+            {isTransientFailure ? "Unable to load the app" : "Unable to verify your session"}
+          </h1>
+          <p className="text-sm text-slate-500">
+            {isTransientFailure
+              ? "Something went wrong while loading. Please check your connection and try again."
+              : "We could not load your account. Please sign in again to continue."}
+          </p>
+          {isTransientFailure ? (
+            <>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToLogin()}
+                className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Sign in
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigateToLogin()}
+              className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              Sign in
+            </button>
+          )}
+        </div>
+      </div>
+    );
   }
 
   // Render the main app

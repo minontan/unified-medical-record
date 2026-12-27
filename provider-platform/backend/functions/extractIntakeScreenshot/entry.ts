@@ -1,4 +1,6 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.44';
+import { redactNationalIdsInPayload } from '../../shared/nationalId.ts';
+import { isAllowedPrivateFileUri, resolveIntakeFileAccess } from '../../shared/intakeFileAccess.ts';
 
 const EXTRACTION_SCHEMA = {
   type: "object",
@@ -48,10 +50,46 @@ export default async function(req) {
     const user = await base44.auth.me();
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const body = await req.json();
-    const fileUri = body && body.file_uri;
-    if (typeof fileUri !== 'string' || !fileUri || fileUri.length > 2048) {
-      return Response.json({ error: body?.file_url ? 'This upload screen is out of date. Reload the app, select the redacted file again and confirm redaction before running OCR.' : 'A privately uploaded, redacted file is required. Select the file again and retry.' }, { status: 400 });
+    const body = (await req.json()) || {};
+    // The file is never named by the caller: it is resolved from the pending
+    // IntakeDocument the caller created for this upload. This function then
+    // checks that the caller created (or is a pharmacist for) that record.
+    const intakeId = body.intake_id;
+    if (typeof intakeId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(intakeId)) {
+      return Response.json({ error: body.file_uri || body.file_url ? 'This upload screen is out of date. Reload the app, select the redacted file again and confirm redaction before running OCR.' : 'A privately uploaded, redacted file is required. Select the file again and retry.' }, { status: 400 });
+    }
+    const intake = await base44.entities.IntakeDocument.get(intakeId).catch(() => null);
+    if (!intake) {
+      return Response.json({ error: 'The uploaded document could not be found. Select the file again and retry.' }, { status: 404 });
+    }
+    if (intake.created_by_id !== user.id && user.role !== 'admin') {
+      return Response.json({ error: 'You do not have access to this uploaded document.' }, { status: 403 });
+    }
+    if (intake.status !== 'pending') {
+      return Response.json({ error: 'This uploaded document has already been processed.' }, { status: 409 });
+    }
+    const fileUri = intake.file_uri;
+    if (!isAllowedPrivateFileUri(fileUri)) {
+      return Response.json({ error: 'The uploaded file is not a private intake file. Select the file again and retry.' }, { status: 400 });
+    }
+    // Upload provenance (card 09 / H1): a file_uri stored on an IntakeDocument
+    // row is not proof of upload ownership, because any signed-in user can
+    // create a row pointing at an arbitrary storage URI. Only sign URLs for
+    // files registered in the server-written IntakeFile ledger and owned by the
+    // caller (or by pharmacist/admin access).
+    const fileAccess = await resolveIntakeFileAccess(base44, fileUri, user);
+    if (!fileAccess.authorized) {
+      return Response.json(
+        {
+          error:
+            fileAccess.reason === 'invalid_file'
+              ? 'The uploaded file is not a private intake file. Select the file again and retry.'
+              : fileAccess.reason === 'missing_ledger'
+                ? 'This uploaded file is not registered to an intake upload. Select the file again and retry.'
+                : 'You do not have access to this uploaded file.',
+        },
+        { status: 403 }
+      );
     }
     const { signed_url: fileUrl } = await base44.asServiceRole.integrations.Core.CreateFileSignedUrl({ file_uri: fileUri, expires_in: 300 });
 
@@ -96,7 +134,10 @@ export default async function(req) {
     }
 
     // Never return a national identifier accidentally captured in a free-text field.
-    const redacted = JSON.parse(JSON.stringify(result).replace(/\b[STFGM]\s*\d{7}\s*[A-Z]\b/gi, '[redacted]'));
+    // The payload redactor rewrites only string values and uses the same
+    // separator-insensitive rule as the scan, so embedded or separator-formatted
+    // national IDs are redacted without touching JSON structure.
+    const redacted = redactNationalIdsInPayload(result ?? null);
     return Response.json(redacted);
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });

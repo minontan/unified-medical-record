@@ -1,9 +1,11 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.25';
+import { buildLlmRequest, TemplateInputError } from '../../shared/llmPrompts.ts';
 
 // Per-user daily LLM quota, enforced server-side via the LlmUsage entity.
 const DAILY_CAP = 30;
-const PURPOSE_CAPS = { translate_lab_terms: 10, predictive_insights: 10, lab_extraction: 15 };
-const MAX_PROMPT_CHARS = 12000;
+// Only whitelisted purposes are accepted (see shared/llmPrompts.ts); this map
+// caps the per-purpose daily share of the quota.
+const PURPOSE_CAPS: Record<string, number> = { translate_lab_terms: 10 };
 
 function sgtDate() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -22,12 +24,18 @@ Deno.serve(async (req) => {
       return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
-    const { prompt, response_json_schema, purpose = 'general' } = body || {};
-    if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 3) {
-      return Response.json({ error: 'prompt is required' }, { status: 400 });
-    }
-    if (prompt.length > MAX_PROMPT_CHARS) {
-      return Response.json({ error: `Prompt exceeds ${MAX_PROMPT_CHARS} characters` }, { status: 400 });
+    // Neither the prompt nor the response schema is caller-supplied: the caller
+    // picks a whitelisted purpose and passes structured input, and the prompt
+    // is rendered server-side from the fixed template (SENT-W52-25).
+    const { purpose, input } = body || {};
+    let llmRequest;
+    try {
+      llmRequest = buildLlmRequest(purpose, input);
+    } catch (error) {
+      if (error instanceof TemplateInputError) {
+        return Response.json({ error: error.message }, { status: error.status });
+      }
+      throw error;
     }
 
     const usageDate = sgtDate();
@@ -42,7 +50,7 @@ Deno.serve(async (req) => {
       return Response.json({ error: 'Daily LLM limit reached. Please try again tomorrow.' }, { status: 429 });
     }
 
-    const result = await base44.integrations.Core.InvokeLLM({ prompt, response_json_schema });
+    const result = await base44.integrations.Core.InvokeLLM(llmRequest);
 
     // Increment usage (client cannot write this entity; only service-role functions can).
     purposeCounts[purpose] = (purposeCounts[purpose] || 0) + 1;

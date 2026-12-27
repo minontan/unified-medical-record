@@ -76,7 +76,9 @@ export default function MedicalDocUploader({ docType, onSaved, onCancel }) {
     setExtractingStage("Uploading file securely…");
     setError(null);
     try {
-      const { file_uri } = await base44.integrations.Core.UploadPrivateFile({ file: f });
+      const uploadRes = await base44.functions.invoke("uploadPrivateFile", { file: f });
+      const file_uri = uploadRes.data?.file_uri;
+      if (!file_uri) throw new Error("Upload failed. Please try again.");
       setFileUri(file_uri);
 
       setExtractingStage("AI reading document…");
@@ -138,8 +140,9 @@ Return a JSON object with these fields:
     try {
       let uri = fileUri;
       if (!uri) {
-        const { file_uri } = await base44.integrations.Core.UploadPrivateFile({ file });
-        uri = file_uri;
+        const uploadRes = await base44.functions.invoke("uploadPrivateFile", { file });
+        uri = uploadRes.data?.file_uri;
+        if (!uri) throw new Error("Upload failed. Please try again.");
         setFileUri(uri);
       }
       const record = await base44.entities.MedicalDocument.create({

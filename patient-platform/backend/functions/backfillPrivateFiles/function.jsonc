@@ -1,0 +1,4 @@
+{
+  "name": "backfillPrivateFiles",
+  "entry": "entry.ts"
+}

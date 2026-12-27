@@ -1,0 +1,4 @@
+{
+  "name": "updatePrescriptionStatus",
+  "entry": "entry.ts"
+}

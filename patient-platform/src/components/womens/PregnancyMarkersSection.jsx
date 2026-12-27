@@ -388,7 +388,9 @@ export default function PregnancyMarkersSection({ logs, onCreate, onDelete, labR
         });
       }
 
-      const { file_uri } = await base44.integrations.Core.UploadPrivateFile({ file: preparedFile });
+      const uploadRes = await base44.functions.invoke("uploadPrivateFile", { file: preparedFile });
+      const file_uri = uploadRes.data?.file_uri;
+      if (!file_uri) throw new Error("Upload failed. Please try again.");
 
       setUploadStage("Extracting pregnancy markers…");
       const extractRes = await base44.functions.invoke("extractLabReport", {

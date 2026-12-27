@@ -1,12 +1,10 @@
 import { useNavigate } from "react-router-dom";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useRole } from "@/lib/useRole";
 import ScreenshotIntake from "@/components/intake/ScreenshotIntake";
 import StructuredIntake from "@/components/intake/StructuredIntake";
 
 export default function NewIntake() {
   const navigate = useNavigate();
-  const { role } = useRole();
   return (
     <div className="space-y-4">
       <div>
@@ -23,13 +21,12 @@ export default function NewIntake() {
         </TabsList>
         <TabsContent value="screenshot">
           <ScreenshotIntake
-            role={role}
             onCreated={(p) => navigate(`/prescriptions/${p.id}`)}
             onQuarantined={() => navigate("/")}
           />
         </TabsContent>
         <TabsContent value="structured">
-          <StructuredIntake role={role} onCreated={(p) => navigate(`/prescriptions/${p.id}`)} />
+          <StructuredIntake onCreated={(p) => navigate(`/prescriptions/${p.id}`)} />
         </TabsContent>
       </Tabs>
     </div>

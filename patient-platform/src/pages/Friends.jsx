@@ -6,6 +6,11 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 
+// Email comparisons in the UI are case-insensitive (stored values keep their
+// original casing; SENT-W52 M3).
+const sameEmail = (a, b) =>
+  !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
 export default function Friends() {
   const [user, setUser] = useState(null);
   const [connections, setConnections] = useState([]);
@@ -28,13 +33,13 @@ export default function Friends() {
     
     // My connections (where I'm the initiator or the friend, and status is accepted)
     const myConnections = allConnections.filter(
-      (c) => c.status === "accepted" && (c.user_email === u.email || c.friend_email === u.email)
+      (c) => c.status === "accepted" && (sameEmail(c.user_email, u.email) || sameEmail(c.friend_email, u.email))
     );
     setConnections(myConnections);
     
     // Pending requests sent to me
     const pending = allConnections.filter(
-      (c) => c.status === "pending" && c.friend_email === u.email
+      (c) => c.status === "pending" && sameEmail(c.friend_email, u.email)
     );
     setPendingRequests(pending);
     
@@ -46,61 +51,76 @@ export default function Friends() {
     if (!searchQuery.trim()) return;
     
     setSearching(true);
-    const res = await base44.functions.invoke("searchUsersForDiscovery", { query: searchQuery, limit: 20 });
-    
-    const results = res.data?.results || [];
-    
-    setSearchResults(results);
-    setSearching(false);
+    try {
+      // SENT-W52-19: results carry an opaque discovery_id; emails are never returned
+      // and is_anonymous users never expose a real name.
+      const res = await base44.functions.invoke("searchUsersForDiscovery", { query: searchQuery, limit: 20 });
+      if (res?.data?.error) {
+        toast.error(res.data.error);
+        setSearchResults([]);
+      } else {
+        setSearchResults(res?.data?.results || []);
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not search for users.");
+      setSearchResults([]);
+    } finally {
+      setSearching(false);
+    }
   };
 
   const handleAddFriend = async (friendUser) => {
-    // Check if already connected or pending
-    const allConnections = await base44.entities.Connection.list();
-    const existing = allConnections.find(
-      (c) => 
-        (c.user_email === user.email && c.friend_email === friendUser.email) ||
-        (c.user_email === friendUser.email && c.friend_email === user.email)
-    );
-    
-    if (existing) {
-      toast.error("Connection already exists");
-      return;
+    // SENT-W52-19: the server resolves the discovery_id, validates allow_discovery
+    // and creates the pending Connection; the target's email never reaches the client.
+    try {
+      const res = await base44.functions.invoke("createConnectionRequest", {
+        discovery_id: friendUser.discovery_id,
+        relationship,
+      });
+      if (res?.data?.error) {
+        toast.error(res.data.error);
+        return;
+      }
+      toast.success("Connection request sent");
+      setSearchQuery("");
+      setSearchResults([]);
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not send the connection request.");
     }
-    
-    await base44.entities.Connection.create({
-      user_email: user.email,
-      friend_email: friendUser.email,
-      friend_name: friendUser.is_anonymous ? (friendUser.display_name || "Anonymous") : friendUser.full_name,
-      status: "pending",
-      relationship,
-    });
-    
-    toast.success("Connection request sent");
-    setSearchQuery("");
-    setSearchResults([]);
   };
 
-  const handleAccept = async (connection) => {
-    await base44.entities.Connection.update(connection.id, { status: "accepted" });
-    toast.success("Connection accepted");
-    await loadData();
+  const respondToConnection = async (connection, action) => {
+    // SENT-W52-04: Connection update RLS is patient-only; the invitee responds
+    // through the server function that verifies caller + pending state.
+    try {
+      const res = await base44.functions.invoke("respondToConnection", { connection_id: connection.id, action });
+      if (res?.data?.error) {
+        toast.error(res.data.error);
+        return;
+      }
+      toast.success(action === "accept" ? "Connection accepted" : "Connection declined");
+      await loadData();
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not update this connection request.");
+    }
   };
 
-  const handleDecline = async (connection) => {
-    await base44.entities.Connection.update(connection.id, { status: "declined" });
-    toast.success("Connection declined");
-    await loadData();
-  };
+  const handleAccept = (connection) => respondToConnection(connection, "accept");
+
+  const handleDecline = (connection) => respondToConnection(connection, "decline");
 
   const handleRemove = async (connection) => {
-    await base44.entities.Connection.delete(connection.id);
-    toast.success("Connection removed");
-    await loadData();
+    try {
+      await base44.entities.Connection.delete(connection.id);
+      toast.success("Connection removed");
+      await loadData();
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not remove this connection.");
+    }
   };
 
   const getConnectionName = (connection) => {
-    if (connection.user_email === user.email) {
+    if (sameEmail(connection.user_email, user.email)) {
       return connection.nickname || connection.friend_name;
     } else {
       // Find the name of the person who sent me the request
@@ -131,7 +151,7 @@ export default function Friends() {
           </div>
           <div>
             <h3 className="text-base font-semibold text-slate-900">Add Connection</h3>
-            <p className="text-xs text-slate-400">Search by email or username</p>
+            <p className="text-xs text-slate-400">Search by name</p>
           </div>
         </div>
 
@@ -142,7 +162,7 @@ export default function Friends() {
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by email or name..."
+                placeholder="Search by name..."
                 className="pl-10 h-11 rounded-xl border-slate-200"
               />
             </div>
@@ -164,24 +184,26 @@ export default function Friends() {
 
         {searchResults.length > 0 && (
           <div className="mt-4 space-y-2">
-            {searchResults.map((result) => (
-              <div key={result.id} className="flex items-center justify-between p-3 rounded-xl border border-slate-200 hover:bg-slate-50">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-teal-400 to-emerald-500 flex items-center justify-center text-white text-sm font-bold">
-                    {result.full_name?.charAt(0) || "?"}
+            {searchResults.map((result) => {
+              const displayLabel = result.is_anonymous
+                ? (result.display_name || "Anonymous User")
+                : (result.full_name || result.display_name || "Community Member");
+              return (
+                <div key={result.discovery_id} className="flex items-center justify-between p-3 rounded-xl border border-slate-200 hover:bg-slate-50">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-teal-400 to-emerald-500 flex items-center justify-center text-white text-sm font-bold">
+                      {displayLabel.charAt(0) || "?"}
+                    </div>
+                    <div>
+                      <p className="text-sm font-medium text-slate-900">{displayLabel}</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-sm font-medium text-slate-900">
-                      {result.is_anonymous ? (result.display_name || "Anonymous User") : result.full_name}
-                    </p>
-                    <p className="text-xs text-slate-400">{result.email}</p>
-                  </div>
+                  <Button onClick={() => handleAddFriend(result)} size="sm" className="h-8 rounded-lg bg-teal-600 hover:bg-teal-700 text-xs">
+                    Add
+                  </Button>
                 </div>
-                <Button onClick={() => handleAddFriend(result)} size="sm" className="h-8 rounded-lg bg-teal-600 hover:bg-teal-700 text-xs">
-                  Add
-                </Button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -236,7 +258,7 @@ export default function Friends() {
         ) : (
           <div className="space-y-2">
             {connections.map((conn) => {
-              const isInitiator = conn.user_email === user.email;
+              const isInitiator = sameEmail(conn.user_email, user.email);
               const relationshipColors = {
                 friend: "bg-blue-100 text-blue-700",
                 family: "bg-rose-100 text-rose-700",

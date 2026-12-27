@@ -3,6 +3,12 @@ import { base44 } from "@/api/base44Client";
 import { hashId } from "@/lib/hashId";
 import { Heart, MessageCircle, Clock, Send, EyeOff, Trash2 } from "lucide-react";
 import moment from "moment";
+import { toast } from "sonner";
+
+// Email comparisons in the UI are case-insensitive (stored values keep their
+// original casing; SENT-W52 M3).
+const sameEmail = (a, b) =>
+  !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 
 const categoryColors = {
   journey: "bg-blue-50 text-blue-600",
@@ -30,7 +36,7 @@ const conditionBadge = {
 
 const EMOJIS = ["❤️", "👍", "💪", "🙏", "😊", "🌟"];
 
-export default function PostCard({ post, onLike, currentUserEmail, currentUserName }) {
+export default function PostCard({ post, onLike, currentUserEmail }) {
   const [showComments, setShowComments] = useState(false);
   const [comments, setComments] = useState([]);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
@@ -43,6 +49,7 @@ export default function PostCard({ post, onLike, currentUserEmail, currentUserNa
 
   const [myHash, setMyHash] = useState(null);
   useEffect(() => {
+    // SENT-W52-20: hashId resolves an opaque server-issued community id.
     hashId(currentUserEmail).then(setMyHash).catch(() => setMyHash(null));
   }, [currentUserEmail]);
 
@@ -81,20 +88,28 @@ export default function PostCard({ post, onLike, currentUserEmail, currentUserNa
     e.preventDefault();
     if (!commentText.trim()) return;
     setSubmitting(true);
-    const authorName = commentPrivacy === "anonymous" ? "Anonymous" : (currentUserName || "User");
-    const newComment = await base44.entities.PostComment.create({
-      post_id: post.id,
-      content: commentText.trim(),
-      author_name: authorName,
-      privacy: commentPrivacy,
-    });
-    // Update comments_count on post
-    await base44.entities.CommunityPost.update(post.id, {
-      comments_count: (post.comments_count || 0) + 1,
-    });
-    setComments((prev) => [...prev, newComment]);
-    setCommentText("");
-    setSubmitting(false);
+    try {
+      // SENT-W52-11: comments are created server-side; author_name/privacy are derived
+      // from the authenticated user and comments_count is maintained by the function.
+      const res = await base44.functions.invoke("createPostComment", {
+        post_id: post.id,
+        content: commentText.trim(),
+        privacy: commentPrivacy,
+      });
+      if (res?.data?.error) {
+        toast.error(res.data.error);
+        return;
+      }
+      const newComment = res?.data?.comment;
+      if (newComment) {
+        setComments((prev) => [...prev, newComment]);
+      }
+      setCommentText("");
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not post your comment.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleDeleteComment = async (commentId) => {
@@ -203,7 +218,7 @@ export default function PostCard({ post, onLike, currentUserEmail, currentUserNa
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed break-words">{c.content}</p>
                   </div>
-                  {c.created_by === currentUserEmail && (
+                  {sameEmail(c.created_by, currentUserEmail) && (
                     <button onClick={() => handleDeleteComment(c.id)} className="text-slate-300 hover:text-red-400 transition-colors flex-shrink-0">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

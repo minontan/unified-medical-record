@@ -8,37 +8,52 @@ Complete catalog of the two platforms. Paths are repo-relative. Backend function
 
 ## A) Patient platform
 
-### Entities (29)
+### Entities (33)
 
 | Group | Entities |
 |---|---|
 | Personal record | `HealthMeasurement`, `LabResult`, `Medication`, `MedicalDocument`, `Appointment`, `WomensHealthLog` (cycle / pregnancy markers & vitals / immunisations), `WearableDataPoint`, `ChildProfile`, `ChildHealthRecord` (incl. email care-transfer flow) |
-| Directory & community | `Doctor` (geo-coded), `Pharmacy` (address-based — no coordinate fields), `DiagnosticCentre` (geo-coded), `SupportGroup`, `CommunityPost`, `PostComment`, `Connection` (dual-purpose: friend **and** caregiver link with `relationship` + `caregiver_permissions`) |
+| Directory & community | `Doctor` (geo-coded), `Pharmacy` (address-based — no coordinate fields), `DiagnosticCentre` (geo-coded), `SupportGroup`, `SupportGroupMember` (membership rows; read = own row or admin), `CommunityPost`, `PostComment`, `CommunityIdentity` (opaque random `community_id` per user), `RateLimitEvent` (service-role-only rate-limit ledger), `Connection` (dual-purpose: friend **and** caregiver link with `relationship` + `caregiver_permissions`; update RLS patient-only, `status`/identity/permission fields field-locked; invitee responds through `respondToConnection`) |
 | Clinical intelligence | `ScreeningProtocol` **[GUIDELINE-DEPENDENT]**, `MedicalInsight` (rule-based screening content), `PredictiveModel` (per-user risk scores/trends), `PredictiveInsight` (LLM-generated, dismissible), `MusculoskeletalAssessment` (BMD / sarcopenia / SARC-F inputs) |
 | Glossaries | `DrugGlossary` (~18k rows — grounded in `provider-platform/src/data/drug-glossary.json`: 18,272 rows), `ChineseLabGlossary`, `MultilingualLabGlossary` (8 source languages: ms, id, th, vi, km, my, ja, ko — Chinese is the separate `ChineseLabGlossary`; the app itself ships 11 locales), `StandardizedLabTest` |
-| Platform | `User` (`is_anonymous`, `allow_discovery`, per-domain privacy flags, `invites_remaining`), `UserHealthProfile` (smoking / APCS / cancer-risk factors), `Notification`, `LlmUsage` (quota ledger — create/update denied even to owner; service-role writes only) |
+| Platform | `User` (`is_anonymous`, `allow_discovery`, per-domain privacy flags, `invites_remaining`), `UserHealthProfile` (smoking / APCS / cancer-risk factors), `Notification`, `LlmUsage` (quota ledger — create/update denied even to owner; service-role writes only), `PrivateFile` (upload provenance ledger `file_uri` → `owner_email`, rls all false — written only by `uploadPrivateFile` / `backfillPrivateFiles`) |
 
-### Backend functions (17)
+### Backend functions (24)
 
 | Function | Trigger | Purpose / notable guards |
 |---|---|---|
 | `computePredictiveModels` **[GUIDELINE-DEPENDENT]** | workflow on LabResult / HealthMeasurement create | 562 lines; clinical scoring over 12- and 24-month analysis windows, medication-event correlation across a 6-month **pre-event** window, ≥5% relative-change threshold |
-| `dailyHealthNotifications` | cron `0 0 * * *` | Full-table scan for critical labs; null-user cron must be admin; min-interval guard via globalThis |
-| `extractLabReport` | HTTP | `{file_uri, json_schema, prompt}`; per-user daily LLM quota; server-side signed URL — the LLM fetches, the client never sees the URL |
+| `dailyHealthNotifications` | cron `0 0 * * *` | Full-table scan for critical labs; admin caller required (unauthenticated callers get 401) |
+| `extractLabReport` | HTTP | `{file_uri, json_schema, prompt}`; file ownership proven through the `PrivateFile` ledger + per-category caregiver permission (shared `fileOwnership.ts`) BEFORE the signed URL; per-user daily LLM quota; the LLM fetches, the client never sees the URL |
+| `getLabFileSignedUrl` | HTTP | `{file_uri}` → 300-s signed URL; `resolveFileAccess` (ledger provenance; own record or accepted, patient-initiated caregiver connection; labs need `lab_results_read`, documents need `medical_documents_read`) |
+| `uploadPrivateFile` | HTTP | multipart `file` (≤20 MB) → server-side `UploadPrivateFile` + `PrivateFile` ledger row (`owner_email = caller`); returns `{file_uri}` |
+| `backfillPrivateFiles` | HTTP (admin) | idempotent, paged backfill of `PrivateFile` rows from existing `MedicalDocument` / `LabResult` records; `dry_run`; counts only |
+| `respondToConnection` | HTTP | invitee accept/decline: caller must be `friend_email`, row must be `pending`; writes only `status` via service role |
+| `createConnectionRequest` | HTTP | `{discovery_id, relationship}`: resolves the target server-side, rate-limited (fail-closed ledger), dedupes, creates a `pending` Connection (emails stored verbatim; `ensureCreatedBy` stamping); response omits target email and row id |
+| `getCommunityIdentity` | HTTP | issues/returns the caller's random 128-bit `community_id` (opaque like/reaction identity) |
+| `createPostComment` | HTTP (auth) | server-derived author + scope snapshot (`group_id`, `group_member_emails`); `ensureCreatedBy` |
+| `migrateCommunityData` | HTTP (admin) | idempotent migration: legacy `member_emails` CSV → `SupportGroupMember` rows (CSV cleared only after a clean per-group migration), post/comment scope snapshots, legacy like/reaction hash remap, legacy `group_id` normalisation; paged reads, failure counts surfaced, no record deletion |
+| `createCommunityPost` | HTTP | server-derived author/privacy; trust fields server-initialized; scope snapshot from `SupportGroupMember`; `ensureCreatedBy` |
+| `updateSupportGroupMembership` | HTTP | `{group_id, action}`; server appends/removes the **caller's** membership row only; resyncs post/comment scope snapshots and reports sync failures |
+| `searchUsersForDiscovery` | HTTP | discovery by name; returns opaque `discovery_id` + names only (never emails); `allow_discovery` filter; fail-closed rate limit |
+| `getCaregiverPatientData` | HTTP | `{patient_email, data_type}`; patient-initiated provenance check; case-insensitive email comparison; per-type permission |
+| `onCaregiverConnectionChange` | workflow on Connection create/update (`relationship=="caregiver"`) | admin caller required; re-reads the DB record; recipients sourced from DB, never the payload |
+| `searchDrugGlossary` | HTTP (auth) | `{query, limit=20}`; escaped literal match; per-user rate limit |
+| `importDrugGlossary` | HTTP | `{file_url, preview_only}`; fuzzy column matching; SSRF validation (HTTPS only; private/CGNAT ranges blocked) |
+| `sendContactMessage` | HTTP | public contact form: 4-layer anti-spam (per-caller 3/15 min + 200/h global backstop, honeypot, <2 s timing check, keyword filter); auto-reply only to the verified signed-in email |
 | `generateCardiometabolicInsights` **[GUIDELINE-DEPENDENT]** | HTTP | 441 lines; BP classification (2024 ESC / 2025 AHA tables) + lipid / Lp(a) guidance, CKM framework messaging and KDIGO eGFR (CKD) staging; sentinel-value exclusion |
 | `generateMedicalInsights` **[GUIDELINE-DEPENDENT]** | HTTP | Rule engine over profile (age/sex/smoking/APCS/sexual activity) → `MedicalInsight` |
 | `generateScreeningRecommendations` **[GUIDELINE-DEPENDENT]** | HTTP | Rule engine over profile against the `ScreeningProtocol` catalogue |
 | `generatePredictiveInsights` | HTTP | LLM loop with PII redaction (mirrors `src/lib/piiMasking.js`), daily cap, safe old-insight cleanup |
-| `invokeLlm` | HTTP | `{prompt, response_json_schema, purpose}`; quota enforced via `LlmUsage` |
-| `getLabFileSignedUrl` | HTTP | `{file_uri}` → 300-s signed URL; owner-or-caregiver authz; patient-initiated provenance check |
-| `getCaregiverPatientData` | HTTP | `{patient_email, data_type}`; user-scoped client + provenance check |
-| `onCaregiverConnectionChange` | workflow on Connection create/update (`relationship=="caregiver"`) | Webhook-spoof verification: re-reads the DB record; recipients sourced from DB, never the payload |
-| `searchUsersForDiscovery` | HTTP | Service-role bypass of self-scoped User RLS; server-side `allow_discovery` filter |
-| `createCommunityPost` | HTTP | Trust fields (likes/reactions/counts) server-initialized — never client-forgeable |
-| `updateSupportGroupMembership` | HTTP | `{group_id, action}`; server appends/removes the **caller's** email only |
-| `searchDrugGlossary` | HTTP | `{query, limit=20}`; 3 parallel DB filters + dedupe |
-| `importDrugGlossary` | HTTP | `{file_url, preview_only}`; fuzzy column matching; SSRF validation (HTTPS only; private/CGNAT ranges blocked) |
-| `sendContactMessage` | HTTP | 4-layer anti-spam: IP rate-limit (globalThis-pinned), honeypot, <2 s timing check, keyword filter |
+| `invokeLlm` | HTTP | whitelisted prompt purposes (`translate_lab_terms`, `medication_summary`, `predictive_insights`, ...) built server-side from structured inputs (`shared/llmPrompts.ts`); quota via `LlmUsage` |
+
+### Shared modules (`patient-platform/backend/shared/`)
+
+| Module | Purpose |
+|---|---|
+| `fileOwnership.ts` | `resolveFileAccess` — `PrivateFile` ledger provenance + own/caregiver per-category permission check (used by `extractLabReport` and `getLabFileSignedUrl`) |
+| `communityAccess.ts` | `emailForms` (verbatim+lowercase), `listAll` paged reads, `deriveAuthorName`, `loadUserProfile`, `isGroupMember`, `syncGroupPostAccess` (full-replace snapshot, failures counted), legacy membership migration helpers, `checkRateLimit` (RateLimitEvent ledger, fails closed), `ensureCreatedBy`, `legacyHashId` |
+| `llmPrompts.ts` | server-side prompt/schema builders + input limits for `invokeLlm` |
 
 ### Workflows (4)
 
@@ -56,10 +71,10 @@ Complete catalog of the two platforms. Paths are repo-relative. Backend function
 | `musculoskeletalEngine.js` **[GUIDELINE-DEPENDENT]** | WHO BMD classification + SARC-F sarcopenia screening |
 | `labStatus.js` | One-sided reference-range parser (flags results vs lab-reported reference text; parses whatever ranges the lab prints — no embedded guideline) |
 | `piiMasking.js` | PII redaction — applied to insight prompts (`generatePredictiveInsights`) and to extraction outputs in the upload UIs; raw inputs to `extractLabReport`/`invokeLlm` are **not** input-masked |
-| `sanitizeHtml.js` | XSS stripping for LLM-generated HTML |
+| `sanitizeHtml.js` | DOM-based allow-list sanitizer for LLM-generated HTML (DOMParser walk; allow-listed tags/attributes; http/https/mailto URLs only; backslash scheme-less href rejected) |
 | `multilingualLabTranslation.js` | Script-detection-driven lab translation |
 | `chineseLabSeedGlossary.js` | Seed data for the Chinese lab glossary |
-| `hashId.js` | SHA-256 truncated identity hash (no PII in social features) |
+| `hashId.js` | Opaque like/reaction identity: asks the server (`getCommunityIdentity`) for a random `community_id` — no SHA-256 of the email client-side |
 | `i18n.js` | i18next setup, 11 locales |
 | `AuthContext.jsx` | Session/auth context |
 | `NavigationTracker.jsx` | Navigation state tracking |
@@ -72,25 +87,31 @@ Complete catalog of the two platforms. Paths are repo-relative. Backend function
 
 ## B) Provider platform
 
-### Entities (7)
+### Entities (8)
 
 | Entity | Notes |
 |---|---|
 | `Resident` | Resident registry with identity fields |
 | `IntakeDocument` | Status workflow, `source_hash`, `trace_id`, redacted file URI, `resident_id` link |
-| `Prescription` | Eight-state machine: `draft` (default) → `in_review` → `approved` → `printed` → `signed` → `transmitted`, plus `changes_requested` and `void`; version-tracked; `print_count`; attached DOCX fields. Update rules permit the record creator **or** an admin with **no field restriction** — state transitions are enforced at the application layer (server-checked in `approvePrescription`), not by data-layer field rules; the client also writes `printed`/`void` transitions directly |
-| `PrescriptionItem` | Per-row `approved` / `flags` / `source_raw` |
-| `AuditLog` | `trace_id`, actor name/role, version |
+| `IntakeFile` | Upload provenance ledger (`file_uri` → `owner_email`), rls all false — written only by `uploadIntakeFile` / `backfillIntakeFiles`; `getIntakeSource` and `extractIntakeScreenshot` require an owned ledger row before minting a signed URL |
+| `Prescription` | Eight-state machine: `draft` (default) → `in_review` → `approved` → `printed` → `signed` → `transmitted`, plus `changes_requested` and `void`; version-tracked; `print_count`; attached DOCX fields. Client update/delete denied — every transition goes through server functions (`updatePrescriptionStatus`, `approvePrescription`) that check session role + current state and re-read to verify; create RLS requires `status:"draft"` |
+| `PrescriptionItem` | Per-row `approved` / `flags` / `source_raw`; client update/delete denied, `approved` / `approval_date` field-locked; rows written through `updatePrescriptionItems` |
+| `AuditLog` | `trace_id`, actor name/role, version — client create denied; written only by server functions (`logAudit`, transitions) with server-derived actor identity |
 | `FacilityLocation` | Name/address schema with role-gated access rules; the site list lives as entity **rows** in the deployed app — no site enumeration exists in this repo (the intake UI lists up to 20 live rows) |
 | `User` | `role: admin \| user` only |
 
-### Backend functions (4)
+### Backend functions (9)
 
 | Function | Purpose / notable guards |
 |---|---|
-| `approvePrescription` | Server-verified `role==='admin'` (= pharmacist) before moving a prescription to `approved` and writing audit with server-derived identity. This is an application-layer gate: the entity's update rules themselves permit creator-or-admin writes without field restrictions, so the *data layer* alone does not make this "the only path to `approved`" |
-| `extractIntakeScreenshot` | OCR via LLM under a strict schema — multi-patient split, verbatim drug-name transcription, no inference; defense-in-depth redaction (identity-field deletion + national-ID redaction scrub). The scrub pattern matches national-ID formats (case-insensitive, whitespace-tolerant); see the source for the exact expression |
-| `getIntakeSource` | ID-validated → 300-s signed URL |
+| `approvePrescription` | Server-verified `role==='admin'` (= pharmacist) before moving a prescription to `approved`; re-reads to confirm (retry on transient read failure) and writes the audit entry with server-derived identity |
+| `updatePrescriptionStatus` | Server-side state machine for `submit_for_review` / `request_changes` / `print` / `void`: role + current-state checks, optimistic re-read → 409 on mismatch, writes the audit entry server-side |
+| `updatePrescriptionItems` | Server-side per-item approval/flag updates with role checks (client item writes are denied) |
+| `logAudit` | Server-derived actor/role; allow-listed (entity, action) pairs (`Object.hasOwn`); caller must be creator or pharmacist/admin of the referenced record |
+| `extractIntakeScreenshot` | OCR via LLM under a strict schema — multi-patient split, verbatim drug-name transcription, no inference; requires an `IntakeFile` ledger row owned by the caller (or admin) for `intake.file_uri`; field-aware national-ID screening (free-text fields only) + structural redaction |
+| `getIntakeSource` | ID-validated + `IntakeFile` ledger ownership (creator or admin) → 300-s signed URL |
+| `uploadIntakeFile` | multipart `file` (≤20 MB) → server-side `UploadPrivateFile` + `IntakeFile` ledger row (`owner_email = caller`); returns `{file_uri}` |
+| `backfillIntakeFiles` | HTTP (admin): idempotent, paged backfill of `IntakeFile` rows from existing `IntakeDocument` records; counts + failures + truncation flag |
 | `prescriptionDocument` | Status-gated DOCX generation; first generation restricted to creator-or-pharmacist; 1–200 item bounds; version-keyed reuse of saved file; audit entry; 300-s signed URL |
 
 ### Shared modules (`provider-platform/backend/shared/`)
@@ -99,6 +120,8 @@ Complete catalog of the two platforms. Paths are repo-relative. Backend function
 |---|---|
 | `prescriptionDates.ts` | `formatPrescriptionDate` — 3 formats, fixed Asia/Singapore timezone |
 | `prescriptionDocx.ts` | `buildPrescriptionDocx` — A4 layout via the Deno `npm:docx@9.5.1` specifier (a runtime import — `docx` is **not** in either platform's `package.json`): logo fetch, blank patient-ID/signature fields, trace-ID footer |
+| `nationalId.ts` | field-aware national-ID scan (`assertNoNationalId` skips non-free-text keys: hashes, file URIs, `*_id`, status/role, ISO dates) + structural redaction (`redactNationalIdsInPayload`) |
+| `intakeFileAccess.ts` | `isAllowedPrivateFileUri` + `resolveIntakeFileAccess` — `IntakeFile` ledger lookup, owner-or-admin gate (fails closed) |
 
 ### Client lib modules (`provider-platform/src/lib/`, 14)
 

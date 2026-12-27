@@ -30,8 +30,8 @@ export default async function(req) {
       const bytes = await buildPrescriptionDocx(prescription, resident, items, date_format);
       const uploaded = await base44.asServiceRole.integrations.Core.UploadPrivateFile({ file: new File([bytes], filename, { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }) });
       fileUri = uploaded.file_uri;
-      await base44.entities.Prescription.update(prescription_id, { facility: name, facility_address: address, docx_file_uri: fileUri, docx_version: prescription.version, docx_generated_at: new Date().toISOString() });
-      await base44.entities.AuditLog.create({ trace_id: prescription.trace_id, entity_type: 'Prescription', entity_id: prescription_id, action: 'word_document_generated', actor_name: user.full_name || user.email, actor_role: user.role === 'admin' ? 'pharmacist' : 'nurse', version: prescription.version, details: 'Saved private Word copy with blank patient-ID field for local completion.' });
+      await base44.asServiceRole.entities.Prescription.update(prescription_id, { facility: name, facility_address: address, docx_file_uri: fileUri, docx_version: prescription.version, docx_generated_at: new Date().toISOString() });
+      await base44.asServiceRole.entities.AuditLog.create({ trace_id: prescription.trace_id, entity_type: 'Prescription', entity_id: prescription_id, action: 'word_document_generated', actor_name: user.full_name || user.email, actor_role: user.role === 'admin' ? 'pharmacist' : 'nurse', version: prescription.version, details: 'Saved private Word copy with blank patient-ID field for local completion.' });
     }
     const { signed_url } = await base44.asServiceRole.integrations.Core.CreateFileSignedUrl({ file_uri: fileUri, expires_in: 300 });
     return Response.json({ download_url: signed_url, filename });

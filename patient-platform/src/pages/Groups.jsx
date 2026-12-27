@@ -8,6 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import { toast } from "sonner";
+
+// Email comparisons in the UI are case-insensitive (stored values keep their
+// original casing; SENT-W52 M3).
+const sameEmail = (a, b) =>
+  !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 
 const conditionOptions = [
   { value: "hypertension", label: "Hypertension", color: "bg-rose-100 text-rose-700" },
@@ -18,6 +24,7 @@ const conditionOptions = [
 
 export default function Groups() {
   const [groups, setGroups] = useState([]);
+  const [memberGroupIds, setMemberGroupIds] = useState(new Set());
   const [user, setUser] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -35,7 +42,18 @@ export default function Groups() {
   const loadData = async () => {
     const u = await base44.auth.me();
     setUser(u);
-    const data = await base44.entities.SupportGroup.list("-created_date", 50);
+    const [data, memberships] = await Promise.all([
+      base44.entities.SupportGroup.list("-created_date", 50),
+      base44.entities.SupportGroupMember.list("-created_date", 500),
+    ]);
+    // SENT-W52-23: membership lives in SupportGroupMember (read RLS returns only the
+    // caller's own rows), not in the publicly readable SupportGroup.member_emails.
+    const mine = new Set(
+      (memberships || [])
+        .filter((m) => m.user_email?.toLowerCase() === u?.email?.toLowerCase())
+        .map((m) => m.group_id)
+    );
+    setMemberGroupIds(mine);
     setGroups(data);
     setLoading(false);
   };
@@ -47,33 +65,61 @@ export default function Groups() {
   const handleCreate = async (e) => {
     e.preventDefault();
     setFormLoading(true);
-    await base44.entities.SupportGroup.create({
-      name,
-      description,
-      condition_focus: conditions,
-      member_emails: user.email,
-      member_count: 1,
-    });
-    setName(""); setDescription(""); setConditions([]);
-    setShowForm(false);
-    await loadData();
-    setFormLoading(false);
+    try {
+      // SENT-W52-23: the public SupportGroup row no longer stores member emails; the
+      // creator's membership is recorded server-side by updateSupportGroupMembership.
+      const created = await base44.entities.SupportGroup.create({
+        name,
+        description,
+        condition_focus: conditions,
+        member_count: 0,
+      });
+      if (created?.id) {
+        const res = await base44.functions.invoke("updateSupportGroupMembership", { group_id: created.id, action: "join" });
+        if (res?.data?.error) {
+          toast.error(res.data.error);
+        }
+      }
+      setName(""); setDescription(""); setConditions([]);
+      setShowForm(false);
+      await loadData();
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not create the group.");
+    } finally {
+      setFormLoading(false);
+    }
   };
 
   const handleJoin = async (group) => {
     // M2 fix: membership mutations go through the server function (SupportGroup update
     // RLS is creator/admin-only, which made client-side join/leave fail for non-creators).
-    await base44.functions.invoke("updateSupportGroupMembership", { group_id: group.id, action: "join" });
-    await loadData();
+    try {
+      const res = await base44.functions.invoke("updateSupportGroupMembership", { group_id: group.id, action: "join" });
+      if (res?.data?.error) {
+        toast.error(res.data.error);
+        return;
+      }
+      await loadData();
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not join this group.");
+    }
   };
 
   const handleLeave = async (group) => {
-    await base44.functions.invoke("updateSupportGroupMembership", { group_id: group.id, action: "leave" });
-    await loadData();
+    try {
+      const res = await base44.functions.invoke("updateSupportGroupMembership", { group_id: group.id, action: "leave" });
+      if (res?.data?.error) {
+        toast.error(res.data.error);
+        return;
+      }
+      await loadData();
+    } catch (err) {
+      toast.error(err?.response?.data?.error || err?.message || "Could not leave this group.");
+    }
   };
 
   const isMember = (group) => {
-    return group.member_emails?.toLowerCase().includes(user?.email?.toLowerCase()) || group.created_by === user?.email;
+    return memberGroupIds.has(group.id) || sameEmail(group.created_by, user?.email);
   };
 
   if (loading) {
